@@ -273,19 +273,151 @@ impl Automerge {
     { unimplemented!() }
 }
 
-// TRUSTED [T12]: advance_heads. CHANGE [C8]: takes Vec<ChangeHash> instead of HashSets (no HashSet in verified code).
-// result = (new \ old) union (shared intersect new), sorted without duplicates.
-#[verifier::external_body]
+// PROVED [T12, T13] (were external_body): advance_heads and union_sorted.
+// CHANGE [C8]: advance_heads takes Vec<ChangeHash> instead of HashSets (no HashSet in verified code).
+// CHANGE [C10]: the original builds a std HashSet and calls `sort()` (resp. itertools `unique().sorted()`); here the
+// result is built by sorted insertion without duplicates (`insert_unique`), proved to be strictly sorted with the
+// set the original computes. The std HashSet/sort/itertools code is not verified: only this reimplementation is.
+pub fn contains_vec(v: &Vec<ChangeHash>, x: ChangeHash) -> (r: bool) ensures r == vset(v@).contains(x as int)
+{
+    let mut i = 0;
+    while i < v.len()
+        invariant 0 <= i <= v.len(), forall|j: int| 0 <= j < i ==> v@[j] != x,
+        decreases v.len() - i
+    { if v[i] == x { return true; } i += 1; }
+    false
+}
+pub fn insert_unique(v: &mut Vec<ChangeHash>, x: ChangeHash)
+    requires sorted_strict(old(v)@),
+    ensures sorted_strict(final(v)@), vset(final(v)@) == vset(old(v)@).insert(x as int),
+{
+    let mut i = 0;
+    while i < v.len() && v[i] < x
+        invariant 0 <= i <= v.len(), sorted_strict(v@), *v == *old(v), forall|j: int| 0 <= j < i ==> v@[j] < x,
+        decreases v.len() - i
+    { i += 1; }
+    if i < v.len() && v[i] == x { proof { assert(vset(v@).insert(x as int) =~= vset(v@)); assert(v@[i as int] as int == x as int); } return; }
+    proof { if i < v.len() { assert(v@[i as int] >= x); } }
+    let ghost old_s = v@;
+    v.insert(i, x);
+    proof {
+        assert(v@ =~= old_s.insert(i as int, x));
+        assert forall|a: int, b: int| 0 <= a < b < v@.len() implies v@[a] < v@[b] by {
+            if b < i as int { assert(v@[a] == old_s[a]); assert(v@[b] == old_s[b]); }
+            else if b == i as int { assert(v@[b] == x); assert(v@[a] == old_s[a]); }
+            else if a < i as int { assert(v@[a] == old_s[a]); assert(v@[b] == old_s[b - 1]); assert(old_s[b - 1] >= old_s[i as int]); }
+            else if a == i as int { assert(v@[a] == x); assert(v@[b] == old_s[b - 1]); assert(old_s[b - 1] >= old_s[i as int]); }
+            else { assert(v@[a] == old_s[a - 1]); assert(v@[b] == old_s[b - 1]); }
+        }
+        assert(vset(v@) =~= vset(old_s).insert(x as int)) by {
+            assert forall|y: int| vset(v@).contains(y) implies vset(old_s).insert(x as int).contains(y) by {
+                let k = choose|k: int| 0 <= k < v@.len() && v@[k] as int == y;
+                if k < i as int { assert(old_s[k] as int == y); } else if k > i as int { assert(old_s[k - 1] as int == y); }
+            }
+            assert forall|y: int| vset(old_s).insert(x as int).contains(y) implies vset(v@).contains(y) by {
+                if y == x as int { assert(v@[i as int] as int == y); }
+                else {
+                    let k = choose|k: int| 0 <= k < old_s.len() && old_s[k] as int == y;
+                    if k < i as int { assert(v@[k] as int == y); } else { assert(v@[k + 1] as int == y); }
+                }
+            }
+        }
+    }
+}
 pub fn advance_heads(my_old_heads: &Vec<ChangeHash>, my_new_heads: &Vec<ChangeHash>, our_old_shared_heads: &Vec<ChangeHash>) -> (r: Vec<ChangeHash>)
-    ensures vset(r@) == vset(my_new_heads@).difference(vset(my_old_heads@)).union(vset(our_old_shared_heads@).intersect(vset(my_new_heads@))),
-{ unimplemented!() }
+    ensures sorted_strict(r@),
+        vset(r@) == vset(my_new_heads@).difference(vset(my_old_heads@)).union(vset(our_old_shared_heads@).intersect(vset(my_new_heads@))),
+{
+    let mut advanced_heads: Vec<ChangeHash> = Vec::new();
+    let mut i = 0;
+    while i < my_new_heads.len()
+        invariant 0 <= i <= my_new_heads.len(), sorted_strict(advanced_heads@),
+            vset(advanced_heads@) == ISet::new(|x: int| exists|j: int| 0 <= j < i && my_new_heads@[j] as int == x && !vset(my_old_heads@).contains(x)),
+        decreases my_new_heads.len() - i
+    {
+        let head = my_new_heads[i];
+        if !contains_vec(my_old_heads, head) {
+            insert_unique(&mut advanced_heads, head);
+        }
+        i += 1;
+        proof { assert(vset(advanced_heads@) =~= ISet::new(|x: int| exists|j: int| 0 <= j < i && my_new_heads@[j] as int == x && !vset(my_old_heads@).contains(x))); }
+    }
+    let ghost first = vset(advanced_heads@);
+    let mut k = 0;
+    while k < our_old_shared_heads.len()
+        invariant 0 <= k <= our_old_shared_heads.len(), sorted_strict(advanced_heads@),
+            vset(advanced_heads@) == first.union(ISet::new(|x: int| exists|j: int| 0 <= j < k && our_old_shared_heads@[j] as int == x && vset(my_new_heads@).contains(x))),
+            first == ISet::new(|x: int| exists|j: int| 0 <= j < my_new_heads.len() && my_new_heads@[j] as int == x && !vset(my_old_heads@).contains(x)),
+        decreases our_old_shared_heads.len() - k
+    {
+        let head = our_old_shared_heads[k];
+        if contains_vec(my_new_heads, head) {
+            insert_unique(&mut advanced_heads, head);
+        }
+        k += 1;
+        proof { assert(vset(advanced_heads@) =~= first.union(ISet::new(|x: int| exists|j: int| 0 <= j < k && our_old_shared_heads@[j] as int == x && vset(my_new_heads@).contains(x)))); }
+    }
+    proof {
+        assert(vset(advanced_heads@) =~= vset(my_new_heads@).difference(vset(my_old_heads@)).union(vset(our_old_shared_heads@).intersect(vset(my_new_heads@)))) by {
+            assert forall|x: int| vset(advanced_heads@).contains(x) implies
+                vset(my_new_heads@).difference(vset(my_old_heads@)).union(vset(our_old_shared_heads@).intersect(vset(my_new_heads@))).contains(x) by {
+                if first.contains(x) { let j = choose|j: int| 0 <= j < my_new_heads.len() && my_new_heads@[j] as int == x && !vset(my_old_heads@).contains(x); assert(my_new_heads@[j] as int == x); }
+                else { let j = choose|j: int| 0 <= j < k && our_old_shared_heads@[j] as int == x && vset(my_new_heads@).contains(x); assert(our_old_shared_heads@[j] as int == x); }
+            }
+            assert forall|x: int| vset(my_new_heads@).difference(vset(my_old_heads@)).union(vset(our_old_shared_heads@).intersect(vset(my_new_heads@))).contains(x) implies
+                vset(advanced_heads@).contains(x) by {
+                if vset(my_new_heads@).difference(vset(my_old_heads@)).contains(x) {
+                    let j = choose|j: int| 0 <= j < my_new_heads.len() && my_new_heads@[j] as int == x;
+                    assert(first.contains(x));
+                } else {
+                    let j = choose|j: int| 0 <= j < our_old_shared_heads.len() && our_old_shared_heads@[j] as int == x;
+                    assert(0 <= j < k && our_old_shared_heads@[j] as int == x && vset(my_new_heads@).contains(x));
+                }
+            }
+        }
+    }
+    advanced_heads
+}
 
-// TRUSTED [T13]: replaces `shared_heads.iter().chain(known_heads).copied().unique().sorted().collect()` (itertools).
-// CHANGE [C9]
-#[verifier::external_body]
+// CHANGE [C9], [C10]: replaces `shared_heads.iter().chain(known_heads).copied().unique().sorted().collect()` (itertools).
 pub fn union_sorted(a: &Vec<ChangeHash>, b: &Vec<ChangeHash>) -> (r: Vec<ChangeHash>)
-    ensures vset(r@) == vset(a@).union(vset(b@)),
-{ unimplemented!() }
+    ensures sorted_strict(r@), vset(r@) == vset(a@).union(vset(b@)),
+{
+    let mut r: Vec<ChangeHash> = Vec::new();
+    let mut i = 0;
+    while i < a.len()
+        invariant 0 <= i <= a.len(), sorted_strict(r@), vset(r@) == vset(a@.take(i as int)),
+        decreases a.len() - i
+    {
+        proof { if i == 0 { assert(vset(a@.take(0)) =~= ISet::<int>::empty()); } }
+        insert_unique(&mut r, a[i]);
+        proof { assert(a@.take(i as int + 1) =~= a@.take(i as int).push(a[i as int])); lemma_vset_push(a@.take(i as int), a[i as int]); }
+        i += 1;
+    }
+    proof { assert(a@.take(a.len() as int) =~= a@); assert(vset(b@.take(0)) =~= ISet::<int>::empty()); assert(vset(r@) =~= vset(a@).union(vset(b@.take(0)))); }
+    let mut k = 0;
+    while k < b.len()
+        invariant 0 <= k <= b.len(), sorted_strict(r@), vset(r@) == vset(a@).union(vset(b@.take(k as int))),
+        decreases b.len() - k
+    {
+        insert_unique(&mut r, b[k]);
+        proof { assert(b@.take(k as int + 1) =~= b@.take(k as int).push(b[k as int])); lemma_vset_push(b@.take(k as int), b[k as int]);
+            assert(vset(r@) =~= vset(a@).union(vset(b@.take(k as int + 1)))); }
+        k += 1;
+    }
+    proof { assert(b@.take(b.len() as int) =~= b@); }
+    r
+}
+proof fn lemma_vset_push(s: Seq<u64>, x: u64) ensures vset(s.push(x)) =~= vset(s).insert(x as int) {
+    assert forall|y: int| vset(s.push(x)).contains(y) implies vset(s).insert(x as int).contains(y) by {
+        let k = choose|k: int| 0 <= k < s.push(x).len() && s.push(x)[k] as int == y;
+        if k < s.len() { assert(s[k] as int == y); }
+    }
+    assert forall|y: int| vset(s).insert(x as int).contains(y) implies vset(s.push(x)).contains(y) by {
+        if y == x as int { assert(s.push(x)[s.len() as int] as int == y); }
+        else { let k = choose|k: int| 0 <= k < s.len() && s[k] as int == y; assert(s.push(x)[k] as int == y); }
+    }
+}
 
 // view of a BTreeSet as a set of ints
 pub open spec fn bset(s: BTreeSet<ChangeHash>) -> ISet<int> { ISet::new(|x: int| exists|k: u64| s@.contains(k) && k as int == x) }
