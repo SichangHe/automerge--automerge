@@ -13,7 +13,10 @@ import difflib, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "rust", "automerge", "src")
-V = open(os.path.join(HERE, "conform.rs")).read()
+VF = {}
+def vsrc(name):
+    if name not in VF: VF[name] = open(os.path.join(HERE, name)).read()
+    return VF[name]
 
 # (label, original file, original anchor, original fn, verus anchor, verus fn)
 ITEMS = [
@@ -31,6 +34,13 @@ ITEMS = [
     ("State::is_peer_read_only", "sync/state.rs", r"impl State", "is_peer_read_only", r"impl State", "is_peer_read_only"),
     ("State::send_doc", "sync/state.rs", r"impl State", "send_doc", r"impl State", "send_doc"),
     ("State::their", "sync/state.rs", r"impl State", "their", r"impl State", "their"),
+    # (label, original file, original anchor, original fn, verus anchor, verus fn, verus file)
+    ("BloomFilter::get_probes", "sync/bloom.rs", r"impl BloomFilter \{", "get_probes", r"impl BloomFilter", "get_probes", "bloom.rs"),
+    ("BloomFilter::add_hash", "sync/bloom.rs", r"impl BloomFilter \{", "add_hash", r"impl BloomFilter", "add_hash", "bloom.rs"),
+    ("BloomFilter::set_bit", "sync/bloom.rs", r"impl BloomFilter \{", "set_bit", r"impl BloomFilter", "set_bit", "bloom.rs"),
+    ("BloomFilter::get_bit", "sync/bloom.rs", r"impl BloomFilter \{", "get_bit", r"impl BloomFilter", "get_bit", "bloom.rs"),
+    ("BloomFilter::contains_hash", "sync/bloom.rs", r"impl BloomFilter \{", "contains_hash", r"impl BloomFilter", "contains_hash", "bloom.rs"),
+    ("BloomFilter::from_hashes", "sync/bloom.rs", r"impl BloomFilter \{", "from_hashes", r"impl BloomFilter", "from_hashes", "bloom.rs"),
 ]
 
 def cut(text, anchor, fn):
@@ -62,10 +72,12 @@ def norm(s):
     return [l.strip() for l in s.splitlines() if l.strip()]
 
 out = []
-for label, of, oa, ofn, va, vfn in ITEMS:
+for item in ITEMS:
+    label, of, oa, ofn, va, vfn = item[:6]
+    vfile = item[6] if len(item) > 6 else "conform.rs"
     o = cut(open(os.path.join(SRC, of)).read(), oa, ofn)
-    v = cut(V, va, vfn)
-    d = list(difflib.unified_diff(norm(o), norm(v), "original " + of + " " + ofn, "verus/conform.rs " + vfn, lineterm="", n=0))
+    v = cut(vsrc(vfile), va, vfn)
+    d = list(difflib.unified_diff(norm(o), norm(v), "original " + of + " " + ofn, "verus/" + vfile + " " + vfn, lineterm="", n=0))
     out.append("=== " + label)
     out.extend(d if d else ["(identical)"])
 text = "\n".join(out) + "\n"

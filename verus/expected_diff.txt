@@ -427,3 +427,209 @@
 +{
 +let have = match self.their_have.as_ref() { Some(h) => h, None => return None };
 +let need = match self.their_need.as_ref() { Some(n) => n, None => return None };
+=== BloomFilter::get_probes
+--- original sync/bloom.rs get_probes
++++ verus/bloom.rs get_probes
+@@ -1 +1,6 @@
+-fn get_probes(&self, hash: &ChangeHash) -> Vec<u32> {
++fn get_probes(&self, hash: &ChangeHash) -> (probes: Vec<u32>)
++requires self.wf()
++ensures probes.len() == nprobes(self.num_probes),
++forall|i: int| 0 <= i < probes.len() ==> probes[i] as int == probe(hash.0, self.num_probes, self.bits@, i as nat)
++&& (probes[i] as int) < modulo(self.bits@)
++{
+@@ -4,9 +9,6 @@
+-let mut x =
+-u32::from_le_bytes([hash_bytes[0], hash_bytes[1], hash_bytes[2], hash_bytes[3]])
+-% modulo;
+-let mut y =
+-u32::from_le_bytes([hash_bytes[4], hash_bytes[5], hash_bytes[6], hash_bytes[7]])
+-% modulo;
+-let z = u32::from_le_bytes([hash_bytes[8], hash_bytes[9], hash_bytes[10], hash_bytes[11]])
+-% modulo;
+-let mut probes = Vec::with_capacity(self.num_probes as usize);
++let mut x = le(hash_bytes[0], hash_bytes[1], hash_bytes[2], hash_bytes[3]) % modulo;
++let mut y = le(hash_bytes[4], hash_bytes[5], hash_bytes[6], hash_bytes[7]) % modulo;
++let z = le(hash_bytes[8], hash_bytes[9], hash_bytes[10], hash_bytes[11]) % modulo;
++let ghost (x0, y0, m) = (x as int, y as int, modulo as int);
++// CHANGE 3: Vec::with_capacity -> Vec::new; for 1..n -> while
++let mut probes = Vec::new();
+@@ -14 +16,12 @@
+-for _ in 1..self.num_probes {
++let mut i: u32 = 1;
++while i < self.num_probes
++invariant self.wf(), m == modulo as int, m == 8 * self.bits.len(), 1 <= i, i <= nprobes(self.num_probes),
++x0 == le_spec(hash.0[0], hash.0[1], hash.0[2], hash.0[3]) as int % m,
++y0 == le_spec(hash.0[4], hash.0[5], hash.0[6], hash.0[7]) as int % m,
++z == le_spec(hash.0[8], hash.0[9], hash.0[10], hash.0[11]) % modulo, hash_bytes == hash.0,
++(x as int, y as int) == st(x0, y0, z as int, m, (i - 1) as nat), probes.len() == i,
++0 <= x0 < m, 0 <= y0 < m, z < modulo,
++forall|j: int| 0 <= j < i ==> probes[j] as int == st(x0, y0, z as int, m, j as nat).0 && (probes[j] as int) < m,
++decreases self.num_probes - i
++{
++proof { lemma_st_bounds(x0, y0, z as int, m, (i - 1) as nat); }
+@@ -17,0 +31,2 @@
++proof { lemma_st_bounds(x0, y0, z as int, m, i as nat); }
++i = i + 1;
+=== BloomFilter::add_hash
+--- original sync/bloom.rs add_hash
++++ verus/bloom.rs add_hash
+@@ -1,3 +1,33 @@
+-fn add_hash(&mut self, hash: &ChangeHash) {
+-for probe in self.get_probes(hash) {
+-self.set_bit(probe as usize);
++fn add_hash(&mut self, hash: &ChangeHash)
++requires old(self).wf()
++ensures final(self).wf(), final(self).bits.len() == old(self).bits.len(), final(self).num_probes == old(self).num_probes,
++final(self).num_entries == old(self).num_entries,
++contains(hash.0, final(self).num_probes, final(self).bits@),
++forall|h: [u8; 32]| contains(h, old(self).num_probes, old(self).bits@) ==> contains(h, final(self).num_probes, final(self).bits@)
++{
++let probes = self.get_probes(hash);
++let ghost old_bits = self.bits@;
++let mut j: usize = 0;
++while j < probes.len()
++invariant self.wf(), self.bits.len() == old_bits.len(), self.num_probes == old(self).num_probes,
++self.num_entries == old(self).num_entries, old_bits == old(self).bits@,
++probes.len() == nprobes(self.num_probes),
++forall|i: int| 0 <= i < probes.len() ==> probes[i] as int == probe(hash.0, self.num_probes, old_bits, i as nat) && (probes[i] as int) < modulo(old_bits),
++forall|i: int| 0 <= i < j ==> bit(self.bits@, probes[i] as int),
++forall|p: int| 0 <= p < 8 * old_bits.len() && bit(old_bits, p) ==> bit(self.bits@, p),
++decreases probes.len() - j
++{
++self.set_bit(probes[j] as usize);
++j = j + 1;
++}
++proof {
++assert forall|i: nat| i < nprobes(self.num_probes) implies bit(self.bits@, #[trigger] probe(hash.0, self.num_probes, self.bits@, i)) by {
++assert(probes[i as int] as int == probe(hash.0, self.num_probes, old_bits, i));
++}
++assert forall|h: [u8; 32]| contains(h, old(self).num_probes, old_bits) implies contains(h, self.num_probes, self.bits@) by {
++assert forall|i: nat| i < nprobes(self.num_probes) implies bit(self.bits@, #[trigger] probe(h, self.num_probes, self.bits@, i)) by {
++let pr = probe(h, self.num_probes, old_bits, i);
++assert(bit(old_bits, pr));
++let m = modulo(old_bits);
++lemma_st_bounds(le_spec(h[0], h[1], h[2], h[3]) as int % m, le_spec(h[4], h[5], h[6], h[7]) as int % m,
++le_spec(h[8], h[9], h[10], h[11]) as int % m, m, i);
+@@ -5,0 +36,2 @@
++}
++}
+=== BloomFilter::set_bit
+--- original sync/bloom.rs set_bit
++++ verus/bloom.rs set_bit
+@@ -1,3 +1,18 @@
+-fn set_bit(&mut self, probe: usize) {
+-if let Some(byte) = self.bits.get_mut(probe >> 3) {
+-*byte |= 1 << (probe & 7);
++fn set_bit(&mut self, probe: usize)
++ensures final(self).bits.len() == old(self).bits.len(), final(self).num_probes == old(self).num_probes,
++final(self).num_entries == old(self).num_entries,
++probe < 8 * final(self).bits.len() ==> bit(final(self).bits@, probe as int),
++forall|p: int| 0 <= p < 8 * final(self).bits.len() && bit(old(self).bits@, p) ==> bit(final(self).bits@, p)
++{
++// CHANGE 4: get_mut -> index + set (same semantics)
++let idx = probe >> 3;
++let k = (probe & 7) as u8;
++proof { lemma_split(probe, idx, k); }
++if idx < self.bits.len() {
++let b = self.bits[idx];
++let nb = b | (1u8 << k);
++assert(nb == b | mask(k));
++proof {
++assert(nb & mask(k) != 0) by (bit_vector) requires nb == b | mask(k), k < 8;
++assert forall|kk: u8| kk < 8 && b & mask(kk) != 0 implies nb & mask(kk) != 0 by {
++assert(nb & mask(kk) != 0) by (bit_vector) requires nb == b | mask(k), b & mask(kk) != 0;
+@@ -5,0 +21,8 @@
++self.bits.set(idx, nb);
++proof {
++assert forall|p: int| 0 <= p < 8 * self.bits.len() && bit(old(self).bits@, p) implies bit(self.bits@, p) by {
++if p / 8 != idx as int {} else { let kk = (p % 8) as u8; assert(kk < 8); }
++}
++}
++}
++}
+=== BloomFilter::get_bit
+--- original sync/bloom.rs get_bit
++++ verus/bloom.rs get_bit
+@@ -1,4 +1,11 @@
+-fn get_bit(&self, probe: usize) -> Option<u8> {
+-self.bits
+-.get(probe >> 3)
+-.map(|byte| byte & (1 << (probe & 7)))
++fn get_bit(&self, probe: usize) -> (r: Option<u8>)
++ensures probe < 8 * self.bits.len() ==> (r.is_some() && (r.unwrap() != 0 <==> bit(self.bits@, probe as int)))
++{
++let idx = probe >> 3;
++let k = (probe & 7) as u8;
++proof { lemma_split(probe, idx, k); }
++if idx < self.bits.len() {
++let r = self.bits[idx] & (1u8 << k);
++assert(r == self.bits@[idx as int] & mask(k));
++Some(r)
++} else { None }
+=== BloomFilter::contains_hash
+--- original sync/bloom.rs contains_hash
++++ verus/bloom.rs contains_hash
+@@ -1,6 +1,14 @@
+-pub fn contains_hash(&self, hash: &ChangeHash) -> bool {
+-if self.num_entries == 0 {
+-false
+-} else {
+-for probe in self.get_probes(hash) {
+-if let Some(bit) = self.get_bit(probe as usize) {
++pub fn contains_hash(&self, hash: &ChangeHash) -> (r: bool)
++requires self.num_entries != 0 ==> self.wf()   // CHANGE 2 again: the real code lacks this
++ensures self.num_entries != 0 ==> (r <==> contains(hash.0, self.num_probes, self.bits@)), self.num_entries == 0 ==> !r
++{
++if self.num_entries == 0 { false } else {
++let probes = self.get_probes(hash);
++let mut j: usize = 0;
++while j < probes.len()
++invariant self.wf(), probes.len() == nprobes(self.num_probes),
++forall|i: int| 0 <= i < probes.len() ==> probes[i] as int == probe(hash.0, self.num_probes, self.bits@, i as nat) && (probes[i] as int) < modulo(self.bits@),
++forall|i: int| 0 <= i < j ==> bit(self.bits@, probes[i] as int),
++decreases probes.len() - j
++{
++if let Some(bit) = self.get_bit(probes[j] as usize) {
+@@ -7,0 +16 @@
++assert(!crate::bloom::bit(self.bits@, probe(hash.0, self.num_probes, self.bits@, j as nat)));
+@@ -10,0 +20,4 @@
++j = j + 1;
++}
++assert forall|i: nat| i < nprobes(self.num_probes) implies bit(self.bits@, #[trigger] probe(hash.0, self.num_probes, self.bits@, i)) by {
++assert(probes[i as int] as int == probe(hash.0, self.num_probes, self.bits@, i));
+=== BloomFilter::from_hashes
+--- original sync/bloom.rs from_hashes
++++ verus/bloom.rs from_hashes
+@@ -1 +1,4 @@
+-pub fn from_hashes<H: Borrow<ChangeHash>>(hashes: impl ExactSizeIterator<Item = H>) -> Self {
++pub fn from_hashes(hashes: &Vec<ChangeHash>) -> (f: Self)
++requires 0 < hashes.len() <= 0x0CCC_CCCC
++ensures f.num_entries != 0, f.wf(), forall|i: int| 0 <= i < hashes.len() ==> f.contains_hash_spec(&hashes[i])
++{
+@@ -3,11 +6,14 @@
+-let num_bits_per_entry = BITS_PER_ENTRY;
+-let num_probes = NUM_PROBES;
+-let bits = vec![0; bits_capacity(num_entries, num_bits_per_entry)];
+-let mut filter = Self {
+-num_entries,
+-num_bits_per_entry,
+-num_probes,
+-bits,
+-};
+-for hash in hashes {
+-filter.add_hash(hash.borrow());
++let num_bits_per_entry: u32 = 10;
++let num_probes: u32 = 7;
++let cap = ((num_entries as u64 * num_bits_per_entry as u64 + 7) / 8) as usize;
++assert(0 < cap <= 0x1000_0000) by (nonlinear_arith) requires cap == (num_entries as u64 * 10 + 7) / 8, 0 < num_entries <= 0x0CCC_CCCC;
++let bits = vec![0u8; cap];
++let mut filter = Self { num_entries, num_bits_per_entry, num_probes, bits };
++let mut i: usize = 0;
++while i < hashes.len()
++invariant filter.wf(), filter.num_entries != 0, filter.num_probes == 7,
++forall|k: int| 0 <= k < i ==> filter.contains_hash_spec(&hashes[k]),
++decreases hashes.len() - i
++{
++filter.add_hash(&hashes[i]);
++i = i + 1;
