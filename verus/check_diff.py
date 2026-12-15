@@ -40,6 +40,7 @@ ITEMS = [
     ("BloomFilter::set_bit", "sync/bloom.rs", r"impl BloomFilter \{", "set_bit", r"impl BloomFilter", "set_bit", "bloom.rs"),
     ("BloomFilter::get_bit", "sync/bloom.rs", r"impl BloomFilter \{", "get_bit", r"impl BloomFilter", "get_bit", "bloom.rs"),
     ("BloomFilter::contains_hash", "sync/bloom.rs", r"impl BloomFilter \{", "contains_hash", r"impl BloomFilter", "contains_hash", "bloom.rs"),
+    ("Automerge::get_hashes_to_send", "sync.rs", r"impl Automerge \{", "get_hashes_to_send", r"impl Automerge", "get_hashes_to_send", "hts.rs"),
     ("BloomFilter::from_hashes", "sync/bloom.rs", r"impl BloomFilter \{", "from_hashes", r"impl BloomFilter", "from_hashes", "bloom.rs"),
 ]
 

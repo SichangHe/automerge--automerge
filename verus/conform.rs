@@ -32,6 +32,11 @@ impl BloomFilter {
         ensures vset(hashes@).subset_of(bloom_set(r)),
     { unimplemented!() }
     // TRUSTED [T2]: the default filter (num_entries == 0) contains nothing (bloom.rs `contains_hash`).
+    // TRUSTED [T16]: this is the meaning of `bloom_set`: contains_hash(h) iff h in the filter's set (bloom.rs proves the
+    // bit-level characterization; it is over [u8;32] hashes and not linked to the u64 ids here).
+    #[verifier::external_body]
+    pub fn contains_hash(&self, h: &ChangeHash) -> (r: bool) ensures r == bloom_set(*self).contains(*h as int),
+    { unimplemented!() }
     #[verifier::external_body]
     pub fn default() -> (r: BloomFilter) ensures bloom_set(r) == ISet::<int>::empty(),
     { unimplemented!() }
@@ -106,6 +111,140 @@ pub open spec fn a_wf(a: Automerge) -> bool {
 
 pub open spec fn sorted_strict(v: Seq<u64>) -> bool { forall|i: int, j: int| 0 <= i < j < v.len() ==> v[i] < v[j] }
 
+
+// ---- closure facts used to link the get_hashes_to_send body to the model's `hashes_to_send` ----------
+// [proved lemmas, no trust]
+pub proof fn lemma_reach_ge(d: M::Deps, h: ISet<int>, k: nat)
+    ensures h.subset_of(M::reach(d, h, k)),
+    decreases k
+{
+    if k > 0 {
+        lemma_reach_ge(d, h, (k - 1) as nat);
+        let r = M::reach(d, h, (k - 1) as nat);
+        assert forall|x: int| h.contains(x) implies M::reach(d, h, k).contains(x) by { assert(r.contains(x)); }
+    }
+}
+// closure is below every closed superset
+pub proof fn lemma_reach_sub(d: M::Deps, h: ISet<int>, k: nat, t: ISet<int>)
+    requires h.subset_of(t), M::closed(d, t),
+    ensures M::reach(d, h, k).subset_of(t),
+    decreases k
+{
+    if k > 0 {
+        lemma_reach_sub(d, h, (k - 1) as nat, t);
+        let r = M::reach(d, h, (k - 1) as nat);
+        assert forall|x: int| M::reach(d, h, k).contains(x) implies t.contains(x) by {
+            if !r.contains(x) {
+                let y = choose|y: int| r.contains(y) && #[trigger] d(y).contains(x);
+                assert(t.contains(y));
+            }
+        }
+    }
+}
+// elements first reached at step k+1 are small: y + k + 2 <= n
+pub proof fn lemma_reach_new(d: M::Deps, n: int, h: ISet<int>, k: nat)
+    requires M::wf(d, n), M::bounded(h, n),
+    ensures forall|y: int| M::reach(d, h, (k + 1) as nat).contains(y) && !M::reach(d, h, k).contains(y) ==> 0 <= y && y + k + 2 <= n,
+    decreases k
+{
+    let rk = M::reach(d, h, k);
+    let rk1 = M::reach(d, h, (k + 1) as nat);
+    assert forall|y: int| rk1.contains(y) && !rk.contains(y) implies 0 <= y && y + k + 2 <= n by {
+        let z = choose|z: int| rk.contains(z) && #[trigger] d(z).contains(y);
+        assert(0 <= y && y < z);
+        if k == 0 {
+            assert(h.contains(z));
+        } else {
+            lemma_reach_new(d, n, h, (k - 1) as nat);
+            let rkm = M::reach(d, h, (k - 1) as nat);
+            // z was not reached before step k, otherwise y would be in rk
+            if rkm.contains(z) { assert(rk.contains(y)); }
+            assert(rk.contains(z) && !rkm.contains(z));
+        }
+    }
+}
+pub proof fn lemma_closure_closed(d: M::Deps, n: int, h: ISet<int>)
+    requires M::wf(d, n), M::bounded(h, n),
+    ensures M::closed(d, M::closure(d, n, h)), h.subset_of(M::closure(d, n, h)),
+{
+    lemma_reach_ge(d, h, n as nat);
+    lemma_reach_new(d, n, h, n as nat);
+    let c = M::closure(d, n, h);
+    assert forall|x: int, y: int| c.contains(x) && #[trigger] d(x).contains(y) implies c.contains(y) by {
+        assert(M::reach(d, h, (n + 1) as nat).contains(y));
+    }
+}
+// the set `sent` of the model's hashes_to_send, from the properties the code establishes
+pub open spec fn m_sent(d: M::Deps, n: int, doc: ISet<int>, l: ISet<int>, miss: ISet<int>) -> ISet<int> {
+    let hs = doc.difference(M::closure(d, n, l));
+    ISet::new(|h: int| hs.contains(h) && exists|m: int| miss.contains(m) && M::closure(d, n, ISet::empty().insert(h)).contains(m))
+}
+pub proof fn lemma_s_to_miss(d: M::Deps, n: int, doc: ISet<int>, l: ISet<int>, miss: ISet<int>, s: ISet<int>, x: int)
+    requires M::wf(d, n), M::closed(d, doc), M::bounded(doc, n), s.subset_of(doc),
+        s.contains(x), forall|y: int| s.contains(y) ==> miss.contains(y) || exists|z: int| #[trigger] d(y).contains(z) && s.contains(z),
+    ensures exists|m: int| miss.contains(m) && M::closure(d, n, ISet::empty().insert(x)).contains(m),
+    decreases x,
+{
+    let sx = ISet::<int>::empty().insert(x);
+    assert(M::bounded(sx, n));
+    lemma_closure_closed(d, n, sx);
+    if miss.contains(x) {
+        assert(M::closure(d, n, sx).contains(x));
+    } else {
+        let y = choose|z: int| #[trigger] d(x).contains(z) && s.contains(z);
+        assert(y < x);
+        lemma_s_to_miss(d, n, doc, l, miss, s, y);
+        let m = choose|m: int| miss.contains(m) && M::closure(d, n, ISet::empty().insert(y)).contains(m);
+        let sy = ISet::<int>::empty().insert(y);
+        assert(M::closure(d, n, sx).contains(y));
+        assert(sy.subset_of(M::closure(d, n, sx)));
+        lemma_reach_sub(d, sy, n as nat, M::closure(d, n, sx));
+    }
+}
+pub proof fn lemma_chain(d: M::Deps, n: int, doc: ISet<int>, l: ISet<int>, s: ISet<int>, h: int, k: nat)
+    requires M::wf(d, n), M::closed(d, doc), M::bounded(doc, n), l.subset_of(doc),
+        doc.contains(h), !M::closure(d, n, l).contains(h),
+        s.subset_of(doc.difference(M::closure(d, n, l))),
+        forall|x: int, y: int| s.contains(x) && doc.difference(M::closure(d, n, l)).contains(y) && #[trigger] d(y).contains(x) ==> s.contains(y),
+    ensures forall|y: int| M::reach(d, ISet::empty().insert(h), k).contains(y) ==> doc.contains(y) && (s.contains(y) ==> s.contains(h)),
+    decreases k,
+{
+    let sh = ISet::<int>::empty().insert(h);
+    if k > 0 {
+        lemma_chain(d, n, doc, l, s, h, (k - 1) as nat);
+        lemma_closure_closed(d, n, l);
+        let r = M::reach(d, sh, (k - 1) as nat);
+        assert forall|y: int| M::reach(d, sh, k).contains(y) implies doc.contains(y) && (s.contains(y) ==> s.contains(h)) by {
+            if !r.contains(y) {
+                let z = choose|z: int| r.contains(z) && #[trigger] d(z).contains(y);
+                assert(doc.contains(z));
+                assert(doc.contains(y));
+                if s.contains(y) {
+                    assert(!M::closure(d, n, l).contains(z));
+                    assert(doc.difference(M::closure(d, n, l)).contains(z));
+                    assert(s.contains(z));
+                }
+            }
+        }
+    }
+}
+pub proof fn lemma_sent_eq(d: M::Deps, n: int, doc: ISet<int>, l: ISet<int>, miss: ISet<int>, s: ISet<int>)
+    requires M::wf(d, n), M::closed(d, doc), M::bounded(doc, n), l.subset_of(doc),
+        miss.subset_of(doc.difference(M::closure(d, n, l))),
+        s.subset_of(doc.difference(M::closure(d, n, l))), miss.subset_of(s),
+        forall|x: int, y: int| s.contains(x) && doc.difference(M::closure(d, n, l)).contains(y) && #[trigger] d(y).contains(x) ==> s.contains(y),
+        forall|y: int| s.contains(y) ==> miss.contains(y) || exists|z: int| #[trigger] d(y).contains(z) && s.contains(z),
+    ensures s =~= m_sent(d, n, doc, l, miss),
+{
+    assert forall|x: int| s.contains(x) implies m_sent(d, n, doc, l, miss).contains(x) by {
+        lemma_s_to_miss(d, n, doc, l, miss, s, x);
+    }
+    assert forall|h: int| m_sent(d, n, doc, l, miss).contains(h) implies s.contains(h) by {
+        let m = choose|m: int| miss.contains(m) && M::closure(d, n, ISet::empty().insert(h)).contains(m);
+        lemma_chain(d, n, doc, l, s, h, n as nat);
+    }
+}
+
 impl ChangeGraph {
     // TRUSTED [T4]: get_hashes(h) = all applied changes that are not ancestors-or-self of h.
     // (h must be applied changes: the real code's behaviour on unknown hashes is not examined.)
@@ -115,6 +254,13 @@ impl ChangeGraph {
     pub fn get_hashes(&self, have_deps: &Vec<ChangeHash>) -> (r: Vec<ChangeHash>)
         requires vset(have_deps@).subset_of(cg_doc(*self)),
         ensures vset(r@) == cg_doc(*self).difference(M::closure(cg_deps(*self), cg_n(*self), vset(have_deps@))),
+    { unimplemented!() }
+    // TRUSTED [T15]: the dependencies of an applied change (real `deps` is an iterator over the parent edge list).
+    // CHANGE [C14]: returns Vec instead of an iterator.
+    #[verifier::external_body]
+    pub fn deps(&self, h: &ChangeHash) -> (r: Vec<ChangeHash>)
+        requires cg_doc(*self).contains(*h as int),
+        ensures vset(r@) == cg_deps(*self)(*h as int),
     { unimplemented!() }
     #[verifier::external_body]
     pub fn len(&self) -> (r: usize) { unimplemented!() }
@@ -236,13 +382,7 @@ impl Automerge {
     pub fn missing_deps_from(&self, start: &Option<Vec<ChangeHash>>) -> (r: Vec<ChangeHash>)
         ensures vset(r@) == M::missing(a_deps(*self), a_n(*self), a_doc(*self), a_queue(*self), abs_opt_set(*start)),
     { unimplemented!() }
-    // TRUSTED [T8]: = model `hashes_to_send` (hn1.rs in vlm42_amproto proves a copy of the body against a graph spec;
-    // that proof is NOT linked to this one).
-    #[verifier::external_body]
-    pub fn get_hashes_to_send(&self, have: &[Have], need: &[ChangeHash]) -> (r: Result<Vec<ChangeHash>, AutomergeError>)
-        ensures r is Ok,
-            r is Ok ==> vset(r->Ok_0@) == M::hashes_to_send(a_deps(*self), a_n(*self), a_doc(*self), abs_haves(have@), vset(need@)),
-    { unimplemented!() }
+    // PROVED [T8]: `get_hashes_to_send` is proved in hts.rs (same impl, module with the hash-container axioms).
     // TRUSTED [T9]: the changes for a set of applied hashes
     #[verifier::external_body]
     pub fn get_changes_by_hashes(&self, hashes: &Vec<ChangeHash>) -> (r: Result<Vec<Change>, AutomergeError>)

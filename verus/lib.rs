@@ -2,4 +2,5 @@
 pub mod model;
 pub mod bloom;
 pub mod conform;
+pub mod hts;
 pub mod recverr;
