@@ -11,8 +11,8 @@
 - fork changes to `rust/automerge/src/sync*.rs`: 22 added lines of library code; no I/O
 - `verus/run.sh`: one `verus` run on `lib.rs` (CPU/RAM bound, SMT solver), then `verus/check_diff.py`, which reads local sources and only writes `expected_diff.txt` when given `--update`
 - upstream code, not modified by the fork:
-  - `rust/automerge-c/build.rs`: runs cbindgen/CMake config at build time; moderate CPU, small writes
-  - `rust/benchmark-battery/` (incl. its `build.rs`, `egwalker-paper/generate.sh`) and `rust/edit-trace/Makefile`: benchmarks; can be CPU/RAM heavy and the generator downloads/writes data; do not run on shared machines
+  - `rust/automerge-c/build.rs`: runs cbindgen at build time to write one C header; light
+  - `rust/benchmark-battery/` (incl. its `build.rs`, `egwalker-paper/generate.sh`) and `rust/edit-trace/Makefile`: benchmarks; can be CPU/RAM heavy; `generate.sh` runs a release build over the local trace JSON files and writes generated data; do not run on shared machines
   - `javascript/`, `interop/`, `scripts/`: npm/wasm builds and CI helpers; CPU heavy, `node_modules` writes; not needed for the Verus work
   - `.github/workflows/*`: run on GitHub, not locally
 
