@@ -11,7 +11,9 @@ verus! {
 // Part D: composition. A run of the real code (two Automerge documents, two sync States, a ghost network of
 // abstract messages) is a run of the model, so the model's theorems apply to it.
 // What is assumed (not proved): `step_edit` (a local edit conforms to the model's Edit step: no code for it here),
-// that every delivered message satisfies msg_wf, that receive returns Ok, and that read-only mode is off.
+// that every delivered message satisfies msg_wf, that receive returns Ok, and that read-only mode is off and no reset is
+// pending. The size bounds a_small and a_fits and the condition a_readable are assumed anew at every step where they are
+// needed; that a run keeps them is not proved.
 // =====================================================================================
 pub struct Cfg { pub a: Seq<Automerge>, pub s: Seq<State>, pub net: Seq<ISet<M::Msg>> }
 
@@ -31,7 +33,8 @@ pub open spec fn cfg_n(c: Cfg) -> int { a_n(c.a[0]) }
 pub open spec fn gen_rel(c: Cfg, c2: Cfg, who: int, s1: State, r: Option<Message>) -> bool {
     // a_small is a hypothesis of generate_sync_message: below 0x0CCC_CCCC changes (not checked by the real code). That every
     // change depends on its actor's previous one is part of cfg_wf (conform.rs, a_wf)
-    a_small(c.a[who]) && gen_post(c.a[who], c.s[who], s1, r)
+    // a_readable: another party can read the saved document (conform.rs), also a hypothesis at every step.
+    a_small(c.a[who]) && a_readable(c.a[who]) && gen_post(c.a[who], c.s[who], s1, r)
     && c2.a == c.a && c2.s == c.s.update(who, s1)
     && c2.net == (match r { Some(m) => c.net.update(who, c.net[who].insert(abs_msg(m))), None => c.net })
 }

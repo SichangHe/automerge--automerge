@@ -85,6 +85,9 @@ pub proof fn lemma_a_linear(a: Automerge) requires a_wf(a), ensures actors_linea
 pub open spec fn a_fits(a: Automerge, m: Message) -> bool { cap(a_doc(a).union(a_queue(a)).union(chunk_set(m.changes))) }
 // The Bloom filter code is free of overflow only below this many changes (bloom.rs from_hashes).
 pub open spec fn a_small(a: Automerge) -> bool { cg_size(a.change_graph) <= 0x0CCC_CCCC }
+// The reader accepts the saved document. This is a condition on the operations, which are not modelled: the reader
+// refuses a document whose text marks end before they begin, and nothing checks this when single changes are applied.
+pub uninterp spec fn a_readable(a: Automerge) -> bool;
 // ASSUMED of every `have` a peer receives: a non-empty Bloom filter has 1..=2^28 bytes.
 pub open spec fn haves_ok(h: Seq<Have>) -> bool { forall|i: int| 0 <= i < h.len() ==> bloom_ok(#[trigger] h[i].bloom) }
 
@@ -277,7 +280,7 @@ impl Automerge {
     // TRUSTED [T14]: the saved document encodes the applied changes and also the queued ones (`save` uses the default
     // options, and with `retain_orphans` the raw bytes of the queue follow the document).
     #[verifier::external_body]
-    pub fn save(&self) -> (r: Vec<u8>) ensures bytes_set(r@) == a_doc(*self).union(a_queue(*self)), whole(r@), { unimplemented!() }
+    pub fn save(&self) -> (r: Vec<u8>) requires a_readable(*self), ensures bytes_set(r@) == a_doc(*self).union(a_queue(*self)), whole(r@), { unimplemented!() }
     // PROVED [T10] except parsing and the empty document: load_incremental_log_patches is in apply.rs.
 }
 
@@ -921,7 +924,7 @@ impl Automerge {
     }
 
     pub fn generate_sync_message(&self, sync_state: &mut State) -> (r: Option<Message>)
-        requires a_wf(*self), a_small(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
+        requires a_wf(*self), a_small(*self), a_readable(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
         ensures gen_post(*self, *old(sync_state), *final(sync_state), r),
             // the flag SYNC_RESET is set only when needs_reset and the peer supports it
             (!old(sync_state).needs_reset || !st_sr(*old(sync_state))) ==> out_wf(r),
