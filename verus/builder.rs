@@ -103,9 +103,10 @@ pub struct MessageBuilder {
 }
 pub open spec fn mb_hashes(b: MessageBuilder) -> Seq<ChangeHash> { b.hashes@ }
 pub open spec fn mb_cset(b: MessageBuilder) -> ISet<int> { chunk_set(ChunkList(b.changes)) }   // the encoded changes
-// a new builder: hashes and encoded changes agree, nothing else is set
-pub open spec fn mb_new(b: MessageBuilder, s: ISet<int>) -> bool {
-    vset(b.hashes@) == s && mb_cset(b) == s && whole(flat(b.changes@))
+// a new builder: `s` are the noted hashes and `t` the encoded changes; nothing else is set. They differ only for a
+// saved document, which also has the queued changes.
+pub open spec fn mb_new(b: MessageBuilder, s: ISet<int>, t: ISet<int>) -> bool {
+    vset(b.hashes@) == s && mb_cset(b) == t && whole(flat(b.changes@))
     && b.heads@.len() == 0 && b.need@.len() == 0 && b.have@.len() == 0 && b.flags is None
 }
 
@@ -134,7 +135,7 @@ fn collect_hashes(changes: &Vec<Change>) -> (r: Vec<ChangeHash>) ensures vset(r@
 impl MessageBuilder {
     pub fn new(changes: Vec<Change>, sync_state: &State) -> (r: MessageBuilder)
         requires chgs_ok(changes@),
-        ensures mb_new(r, chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
+        ensures mb_new(r, chgs_set(changes@), chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
     {
         if sync_state.supports_v2_messages() {
             MessageBuilder::new_v2_from_changes(changes)
@@ -145,7 +146,7 @@ impl MessageBuilder {
 
     fn new_v1(changes: Vec<Change>) -> (r: MessageBuilder)
         requires chgs_ok(changes@),
-        ensures mb_new(r, chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
+        ensures mb_new(r, chgs_set(changes@), chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
     {
         let hashes = collect_hashes(&changes);
         let ghost cs = changes@;
@@ -188,7 +189,7 @@ impl MessageBuilder {
     }
 
     fn new_empty_v2() -> (r: MessageBuilder)
-        ensures mb_new(r, ISet::<int>::empty()), r.changes@.len() == 0,
+        ensures mb_new(r, ISet::<int>::empty(), ISet::<int>::empty()), r.changes@.len() == 0,
     {
         proof { lemma_bytes_empty(); assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty()); }
         MessageBuilder {
@@ -204,7 +205,7 @@ impl MessageBuilder {
 
     fn new_v2_from_changes(changes: Vec<Change>) -> (r: MessageBuilder)
         requires chgs_ok(changes@),
-        ensures mb_new(r, chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
+        ensures mb_new(r, chgs_set(changes@), chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
     {
         let hashes = collect_hashes(&changes);
         // CHANGE [B4]: the capacity hint (sum of the lengths) is dropped.
@@ -228,13 +229,13 @@ impl MessageBuilder {
         Self::new_v2(encoded, hashes)
     }
 
-    // The hashes must be those of the changes in `data`: with empty `data` the hashes are dropped.
+    // Every hash must be of a change in `data`: with empty `data` the hashes are dropped.
     pub fn new_v2(data: Vec<u8>, hashes: Vec<ChangeHash>) -> (r: MessageBuilder)
-        requires bytes_set(data@) == vset(hashes@), whole(data@),
-        ensures mb_new(r, vset(hashes@)), data@.len() == 0 ==> r.changes@.len() == 0,
+        requires vset(hashes@).subset_of(bytes_set(data@)), whole(data@),
+        ensures mb_new(r, vset(hashes@), bytes_set(data@)), data@.len() == 0 ==> r.changes@.len() == 0,
     {
         if data.is_empty() {
-            proof { lemma_bytes_empty(); assert(data@ =~= Seq::<u8>::empty()); }
+            proof { lemma_bytes_empty(); assert(data@ =~= Seq::<u8>::empty()); assert(vset(hashes@) =~= ISet::<int>::empty()); }
             return Self::new_empty_v2();
         }
         let r = MessageBuilder {

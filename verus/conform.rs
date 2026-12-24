@@ -274,9 +274,10 @@ impl Automerge {
         requires vset(hashes@).subset_of(a_doc(*self)),
         ensures r is Ok, r is Ok ==> chgs_set(r->Ok_0@) == vset(hashes@) && chgs_ok(r->Ok_0@),
     { unimplemented!() }
-    // TRUSTED [T14]: the saved document encodes exactly the applied changes.
+    // TRUSTED [T14]: the saved document encodes the applied changes and also the queued ones (`save` uses the default
+    // options, and with `retain_orphans` the raw bytes of the queue follow the document).
     #[verifier::external_body]
-    pub fn save(&self) -> (r: Vec<u8>) ensures bytes_set(r@) == a_doc(*self), whole(r@), { unimplemented!() }
+    pub fn save(&self) -> (r: Vec<u8>) ensures bytes_set(r@) == a_doc(*self).union(a_queue(*self)), whole(r@), { unimplemented!() }
     // PROVED [T10] except parsing and the empty document: load_incremental_log_patches is in apply.rs.
 }
 
@@ -885,15 +886,19 @@ pub open spec fn recv_post(a0: Automerge, s0: State, msg: Message, a1: Automerge
     }
 }
 
-// The contract of generate_sync_message: the step is the model's Gen (send = send_set) or GenDoc (send = whole
-// document); `fake` = peer not known to support SYNC_RESET.
+// What a message carries (`pay`) and what the sender notes as sent (`send`): the same send_set, or, when the whole
+// document is sent, the document and its queue (`pay`), of which only the document is noted.
+pub open spec fn send_ok(a: Automerge, p: M::Peer, send: ISet<int>, pay: ISet<int>) -> bool {
+    (send == M::send_set(a_deps(a), a_n(a), p) && pay == send) || (send == a_doc(a) && pay == a_doc(a).union(a_queue(a)))
+}
+// The contract of generate_sync_message: the step is the model's Gen or GenDoc (see send_ok); `fake` = peer not known to support SYNC_RESET.
 pub open spec fn gen_post(a: Automerge, s0: State, s1: State, r: Option<Message>) -> bool {
     st_wf(s1, a) && s1.read_only == s0.read_only && s1.peer_read_only == s0.peer_read_only
-    && exists|bloom: ISet<int>, send: ISet<int>| {
+    && exists|bloom: ISet<int>, send: ISet<int>, pay: ISet<int>| {
         &&& a_doc(a).difference(M::closure(a_deps(a), a_n(a), vset(s0.shared_heads@))).subset_of(bloom)
-        &&& (send == M::send_set(a_deps(a), a_n(a), abs_peer(a, s0)) || send == a_doc(a))
-        &&& abs_peer(a, s1) == (#[trigger] M::gen_s(a_deps(a), a_n(a), abs_peer(a, s0), bloom, fake_of(s0), send)).0
-        &&& gen_msg_ok(abs_peer(a, s0), r, M::gen_s(a_deps(a), a_n(a), abs_peer(a, s0), bloom, fake_of(s0), send).1)
+        &&& send_ok(a, abs_peer(a, s0), send, pay)
+        &&& abs_peer(a, s1) == (#[trigger] M::gen_s(a_deps(a), a_n(a), abs_peer(a, s0), bloom, fake_of(s0), send, pay)).0
+        &&& gen_msg_ok(abs_peer(a, s0), r, M::gen_s(a_deps(a), a_n(a), abs_peer(a, s0), bloom, fake_of(s0), send, pay).1)
     }
 }
 
@@ -966,9 +971,9 @@ impl Automerge {
                     let r = Some(rm);
                     let ghost send0 = M::send_set(d, n, p);
                     proof { M::lemma_reset_msg(oh); }
-                    assert(abs_peer(*self, *sync_state) == M::gen_s(d, n, p, bloom, fake, send0).0);
+                    assert(abs_peer(*self, *sync_state) == M::gen_s(d, n, p, bloom, fake, send0, send0).0);
                     assert(abs_msg(rm) =~= M::reset_msg(oh));
-                    assert(gen_msg_ok(p, r, M::gen_s(d, n, p, bloom, fake, send0).1));
+                    assert(gen_msg_ok(p, r, M::gen_s(d, n, p, bloom, fake, send0, send0).1));
                     assert(st_wf(*sync_state, *self));
                     assert((4u8 & 1u8) == 0u8 && (4u8 & 2u8) == 0u8) by (bit_vector);
                     assert(sorted_strict(our_heads_s));
@@ -1010,12 +1015,14 @@ impl Automerge {
             MessageBuilder::new(Vec::new(), sync_state)
         };
         // Path by path: the builder holds send_set (ordinary branch) or the whole document (send_doc / one-third rule).
-        let ghost send = mb_cset(message_builder);
+        let ghost send = vset(mb_hashes(message_builder));
+        let ghost pay = mb_cset(message_builder);
         proof { lemma_reach_empty(d, n as nat); }
-        assert((send == M::send_set(d, n, p) || send == a_doc(*self)) && vset(mb_hashes(message_builder)) == send);
+        assert((send == M::send_set(d, n, p) && pay == send) || (send == a_doc(*self) && pay == a_doc(*self).union(a_queue(*self))));
+        assert(send_ok(*self, p, send, pay));
         // chunks without a change only come from saving a document without changes, and then `our_heads` is empty
         assert(chunks_ok(ChunkList(message_builder.changes)) || our_heads@.len() == 0) by {
-            if send == a_doc(*self) && send == ISet::<int>::empty() && our_heads@.len() > 0 {
+            if pay == a_doc(*self).union(a_queue(*self)) && pay == ISet::<int>::empty() && our_heads@.len() > 0 {
                 assert(vset(our_heads@).contains(rank(our_heads@[0])));
             }
         }
@@ -1045,11 +1052,11 @@ impl Automerge {
 
         if heads_unchanged && sync_state.have_responded {
             if (heads_equal || sync_state.read_only) && message_builder.is_empty() {
-                assert(M::gen_s(d, n, p, bloom, fake, send).1 is None);
+                assert(M::gen_s(d, n, p, bloom, fake, send, pay).1 is None);
                 return None;
             }
             if sync_state.in_flight {
-                assert(M::gen_s(d, n, p, bloom, fake, send).1 is None);
+                assert(M::gen_s(d, n, p, bloom, fake, send, pay).1 is None);
                 return None;
             }
         }
@@ -1092,8 +1099,8 @@ impl Automerge {
         sync_state.in_flight = true;
         assert(opt_set_eq(s0.their_heads));
         assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty());
-        assert(abs_peer(*self, *sync_state) =~= M::gen_s(d, n, p, bloom, fake, send).0);
-        assert(abs_msg(sync_message) =~= M::gen_s(d, n, p, bloom, fake, send).1->Some_0);
+        assert(abs_peer(*self, *sync_state) =~= M::gen_s(d, n, p, bloom, fake, send, pay).0);
+        assert(abs_msg(sync_message) =~= M::gen_s(d, n, p, bloom, fake, send, pay).1->Some_0);
         assert(sorted_strict(sync_message.heads@));
         assert((!s0.needs_reset || !st_sr(s0)) ==> out_wf(Some(sync_message)));
         Some(sync_message)

@@ -92,17 +92,18 @@ pub proof fn lemma_code_step(c: Cfg, c2: Cfg)
         let (s1, r) = choose|s1: State, r: Option<Message>| gen_rel(c, c2, who, s1, r);
         let a = c.a[who]; let p = abs_peer(a, c.s[who]);
         assert(a_deps(a) == d && a_n(a) == n);
-        let (bloom, send) = choose|bloom: ISet<int>, send: ISet<int>| {
+        let (bloom, send, pay) = choose|bloom: ISet<int>, send: ISet<int>, pay: ISet<int>| {
             &&& a_doc(a).difference(M::closure(a_deps(a), a_n(a), vset(c.s[who].shared_heads@))).subset_of(bloom)
-            &&& (send == M::send_set(a_deps(a), a_n(a), p) || send == a_doc(a))
-            &&& abs_peer(a, s1) == (#[trigger] M::gen_s(a_deps(a), a_n(a), p, bloom, fake_of(c.s[who]), send)).0
-            &&& gen_msg_ok(p, r, M::gen_s(a_deps(a), a_n(a), p, bloom, fake_of(c.s[who]), send).1) };
+            &&& send_ok(a, p, send, pay)
+            &&& abs_peer(a, s1) == (#[trigger] M::gen_s(a_deps(a), a_n(a), p, bloom, fake_of(c.s[who]), send, pay)).0
+            &&& gen_msg_ok(p, r, M::gen_s(a_deps(a), a_n(a), p, bloom, fake_of(c.s[who]), send, pay).1) };
         let fake = fake_of(c.s[who]);
-        let st = if send == M::send_set(d, n, p) { M::Step::Gen { who, bloom, fake } } else { M::Step::GenDoc { who, bloom, fake } };
+        let ord = send == M::send_set(d, n, p) && pay == send;
+        let st = if ord { M::Step::Gen { who, bloom, fake } } else { M::Step::GenDoc { who, bloom, fake } };
         assert(M::next(d, n, w, st, w2)) by {
             assert(p == w.peers[who]);
-            if send == M::send_set(d, n, p) { assert(M::gen_s(d, n, p, bloom, fake, send) == M::gen(d, n, p, bloom, fake)); }
-            let g = M::gen_s(d, n, p, bloom, fake, send);
+            if ord { assert(M::gen_s(d, n, p, bloom, fake, send, pay) == M::gen(d, n, p, bloom, fake)); }
+            let g = M::gen_s(d, n, p, bloom, fake, send, pay);
             assert(w2.peers =~= w.peers.update(who, g.0));
             match r { Some(m) => { assert(g.1 == Some(abs_msg(m))); }, None => { assert(g.1 is None); } }
         }
@@ -268,17 +269,17 @@ pub proof fn lemma_gen_model(c: Cfg, c2: Cfg, who: int, r: Option<Message>)
     let a = c.a[who]; let p = abs_peer(a, c.s[who]);
     assert(a_deps(a) == d && a_n(a) == n);
     assert(a_wf(a));
-    let (bloom, send) = choose|bloom: ISet<int>, send: ISet<int>| {
+    let (bloom, send, pay) = choose|bloom: ISet<int>, send: ISet<int>, pay: ISet<int>| {
         &&& a_doc(a).difference(M::closure(a_deps(a), a_n(a), vset(c.s[who].shared_heads@))).subset_of(bloom)
-        &&& (send == M::send_set(a_deps(a), a_n(a), p) || send == a_doc(a))
-        &&& abs_peer(a, s1) == (#[trigger] M::gen_s(a_deps(a), a_n(a), p, bloom, fake_of(c.s[who]), send)).0
-        &&& gen_msg_ok(p, r, M::gen_s(a_deps(a), a_n(a), p, bloom, fake_of(c.s[who]), send).1) };
+        &&& send_ok(a, p, send, pay)
+        &&& abs_peer(a, s1) == (#[trigger] M::gen_s(a_deps(a), a_n(a), p, bloom, fake_of(c.s[who]), send, pay)).0
+        &&& gen_msg_ok(p, r, M::gen_s(a_deps(a), a_n(a), p, bloom, fake_of(c.s[who]), send, pay).1) };
     let fake = fake_of(c.s[who]);
-    let isdoc = !(send == M::send_set(d, n, p));
-    assert(M::gen_x(d, n, p, bloom, fake, isdoc) == M::gen_s(d, n, p, bloom, fake, send)) by {
-        if isdoc { assert(send == a_doc(a)); }
+    let isdoc = !(send == M::send_set(d, n, p) && pay == send);
+    assert(M::gen_x(d, n, p, bloom, fake, isdoc) == M::gen_s(d, n, p, bloom, fake, send, pay)) by {
+        if isdoc { assert(send == a_doc(a) && pay == M::doc_pay(p)); }
     }
-    let g = M::gen_s(d, n, p, bloom, fake, send);
+    let g = M::gen_s(d, n, p, bloom, fake, send, pay);
     assert(M::next(d, n, w, M::gstep(who, bloom, fake, isdoc), w2)) by {
         assert(p == w.peers[who]);
         assert(w2.peers =~= w.peers.update(who, g.0));
@@ -287,13 +288,13 @@ pub proof fn lemma_gen_model(c: Cfg, c2: Cfg, who: int, r: Option<Message>)
     assert(cfg_wf(c2)) by { assert(c2.s.len() == 2 && c2.net.len() == 2); assert(cfg_peer_ok(c2, who)); assert(cfg_peer_ok(c2, 1 - who)); }
     match r {
         Some(m) => {
-            M::lemma_gens_props(d, n, p, bloom, fake, send);
-            assert(send.subset_of(a_doc(a))) by { if !isdoc { lemma_hts_subset(d, n, a_doc(a), if p.their_have is Some { p.their_have->Some_0 } else { Seq::empty() }, ISet::empty()); } }
+            assert(pay.subset_of(M::doc_pay(p))) by { if !isdoc { lemma_hts_subset(d, n, a_doc(a), if p.their_have is Some { p.their_have->Some_0 } else { Seq::empty() }, ISet::empty()); } }
+            M::lemma_gens_props(d, n, p, bloom, fake, send, pay);
             assert(g.1 == Some(abs_msg(m)));
             assert forall|a2: Automerge| a_n(a2) == n implies msg_wf(m, a2) by {
                 assert(M::bounded(chunk_set(m.changes), a_n(a2)));
                 assert(m.have@.len() <= 1);
-                assert(chained(chunk_set(m.changes))) by { reveal(chained); assert(chunk_set(m.changes).subset_of(a_doc(a))); }
+                assert(chained(chunk_set(m.changes))) by { reveal(chained); assert(chunk_set(m.changes).subset_of(M::doc_pay(p))); }
             }
         }
         None => {}
