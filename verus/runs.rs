@@ -63,8 +63,8 @@ pub open spec fn drop_rel(c: Cfg, c2: Cfg, who: int, m: M::Msg) -> bool {
 }
 pub open spec fn step_drop(c: Cfg, c2: Cfg, who: int) -> bool { exists|m: M::Msg| drop_rel(c, c2, who, m) }
 // TRUSTED: a local edit adds one change `ch` to the document, as the model's Edit step does (no code is verified here).
-// `a_wf(a1)` includes that no queued change has the actor and number of the new one. If two copies of a document edit
-// under one actor id, that can fail, and a later receive panics in `add_change`.
+// If a queued change has the actor and number of the new one, the real code removes it, and what depends on it, from the
+// queue. Such an edit is not described here: the queue stays the same.
 pub open spec fn edit_rel(c: Cfg, c2: Cfg, who: int, a1: Automerge, ch: int) -> bool {
     M::guard(cfg_d(c), cfg_n(c), abs_cfg(c), M::Step::Edit { who, c: ch })
     && a_wf(a1) && a_deps(a1) == a_deps(c.a[who]) && a_n(a1) == a_n(c.a[who])
