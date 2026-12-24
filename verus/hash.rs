@@ -1,0 +1,172 @@
+// Shared by all conformance files: the real 32-byte change hash, its order, and the numbering that links hashes to
+// the model's int changes. Also the opaque `Change` and what is trusted about it.
+//
+// The model numbers changes so that dependencies have smaller numbers. Real hashes have no such order. `rank` is an
+// arbitrary one-to-one numbering of all 32-byte hashes with 0 <= rank < N(). Proofs know nothing else about it, so
+// they hold for every such numbering. `M::wf(gdeps(), N())` says that dependencies get smaller numbers; some numbering
+// satisfies it exactly when the dependency relation is acyclic. The byte order `hlt` (derived Ord) is separate from `rank`.
+use vstd::prelude::*;
+use vstd::arithmetic::power::*;
+use crate::model as M;
+
+verus! {
+
+// CHANGE [H1]: derives Hash and Ord dropped here (Hash is implemented below; order is `hash_lt`).
+#[derive(PartialEq, Eq, Clone, Copy, Structural)]
+pub struct ChangeHash(pub [u8; 32]);
+
+// ---- numbering
+pub open spec fn enc(s: Seq<u8>) -> int decreases s.len() {
+    if s.len() == 0 { 0 } else { enc(s.drop_last()) * 256 + s.last() as int }
+}
+pub open spec fn N() -> int { pow(256, 32) }
+pub open spec fn numbering(f: spec_fn(ChangeHash) -> int) -> bool {
+    &&& forall|a: ChangeHash, b: ChangeHash| #![trigger f(a), f(b)] f(a) == f(b) ==> a == b
+    &&& forall|a: ChangeHash| #![trigger f(a)] 0 <= f(a) < N()
+}
+pub closed spec fn rank(h: ChangeHash) -> int { (choose|f: spec_fn(ChangeHash) -> int| numbering(f))(h) }
+
+proof fn lemma_enc_bound(s: Seq<u8>) ensures 0 <= enc(s) < pow(256, s.len()) decreases s.len() {
+    if s.len() == 0 { lemma_pow0(256); } else {
+        lemma_enc_bound(s.drop_last());
+        lemma_pow_adds(256, (s.len() - 1) as nat, 1); lemma_pow1(256);
+    }
+}
+proof fn lemma_enc_inj(a: Seq<u8>, b: Seq<u8>) requires a.len() == b.len(), enc(a) == enc(b) ensures a == b decreases a.len() {
+    if a.len() == 0 { assert(a =~= b); } else {
+        assert(enc(a.drop_last()) == enc(b.drop_last()) && a.last() == b.last()) by (nonlinear_arith)
+            requires enc(a.drop_last()) * 256 + a.last() as int == enc(b.drop_last()) * 256 + b.last() as int;
+        lemma_enc_inj(a.drop_last(), b.drop_last());
+        assert(a =~= a.drop_last().push(a.last())); assert(b =~= b.drop_last().push(b.last()));
+    }
+}
+pub broadcast proof fn lemma_rank_bound(a: ChangeHash) ensures 0 <= #[trigger] rank(a) < N() { lemma_rank(); }
+pub broadcast proof fn lemma_rank_inj(a: ChangeHash, b: ChangeHash)
+    ensures #![trigger rank(a), rank(b)] rank(a) == rank(b) ==> a == b { lemma_rank(); }
+pub proof fn lemma_rank() ensures numbering(|h: ChangeHash| rank(h)) {
+    let f = |h: ChangeHash| enc(h.0@);
+    assert(numbering(f)) by {
+        assert forall|a: ChangeHash, b: ChangeHash| #![trigger f(a), f(b)] f(a) == f(b) implies a == b by {
+            lemma_enc_inj(a.0@, b.0@); assert(a.0 =~= b.0);
+        }
+        assert forall|a: ChangeHash| #![trigger f(a)] 0 <= f(a) < N() by { lemma_enc_bound(a.0@); }
+    }
+    let g = choose|f: spec_fn(ChangeHash) -> int| numbering(f);
+    assert(numbering(g));
+    assert forall|a: ChangeHash, b: ChangeHash| #![trigger rank(a), rank(b)] rank(a) == rank(b) implies a == b by { assert(g(a) == g(b)); }
+    assert forall|a: ChangeHash| 0 <= #[trigger] rank(a) < N() by { assert(0 <= g(a) < N()); }
+}
+
+// ---- sets of model changes
+// the model changes for the hashes in a sequence (replaces model::vset, which is over u64)
+pub open spec fn vset(v: Seq<ChangeHash>) -> ISet<int> { ISet::new(|x: int| exists|i: int| 0 <= i < v.len() && rank(#[trigger] v[i]) == x) }
+// the model changes for a set of hashes
+pub open spec fn rset(s: Set<ChangeHash>) -> ISet<int> { ISet::new(|x: int| exists|h: ChangeHash| #[trigger] s.contains(h) && rank(h) == x) }
+pub broadcast proof fn lemma_vset_has(v: Seq<ChangeHash>, h: ChangeHash)
+    ensures #[trigger] vset(v).contains(rank(h)) == v.contains(h)
+{
+    broadcast use lemma_rank_inj;
+    if v.contains(h) { let i = choose|i: int| 0 <= i < v.len() && v[i] == h; assert(rank(v[i]) == rank(h)); }
+}
+pub broadcast proof fn lemma_rset_has(s: Set<ChangeHash>, h: ChangeHash)
+    ensures #[trigger] rset(s).contains(rank(h)) == s.contains(h)
+{ broadcast use lemma_rank_inj; }
+pub proof fn lemma_vset_push(s: Seq<ChangeHash>, x: ChangeHash) ensures vset(s.push(x)) == vset(s).insert(rank(x)) {
+    assert forall|y: int| vset(s).insert(rank(x)).contains(y) implies vset(s.push(x)).contains(y) by {
+        if y == rank(x) { assert(rank(s.push(x)[s.len() as int]) == y); }
+        else { let k = choose|k: int| 0 <= k < s.len() && rank(#[trigger] s[k]) == y; assert(rank(s.push(x)[k]) == y); }
+    }
+    assert forall|y: int| vset(s.push(x)).contains(y) implies vset(s).insert(rank(x)).contains(y) by {
+        let k = choose|k: int| 0 <= k < s.push(x).len() && rank(#[trigger] s.push(x)[k]) == y;
+        if k < s.len() { assert(rank(s[k]) == y); }
+    }
+    assert(vset(s.push(x)) =~= vset(s).insert(rank(x)));
+}
+
+// ---- dependencies: the hash of a change fixes its content, so its dependency list is a function of the hash
+pub uninterp spec fn hdeps(h: ChangeHash) -> Seq<ChangeHash>;
+pub open spec fn gdeps() -> M::Deps {
+    |c: int| ISet::new(|x: int| exists|h: ChangeHash| rank(h) == c && #[trigger] vset(hdeps(h)).contains(x))
+}
+pub broadcast proof fn lemma_gdeps(h: ChangeHash) ensures #[trigger] gdeps()(rank(h)) == vset(hdeps(h)) {
+    broadcast use lemma_rank_inj;
+    assert(gdeps()(rank(h)) =~= vset(hdeps(h)));
+}
+
+// ---- the change (contents opaque)
+#[verifier::external_body]
+pub struct Change { _p: () }
+pub uninterp spec fn chash(c: Change) -> ChangeHash;
+pub uninterp spec fn cseq(c: Change) -> u64;
+pub uninterp spec fn cbytes(c: Change) -> Seq<u8>;   // raw_bytes()
+impl Change {
+    #[verifier::external_body]
+    pub fn hash(&self) -> (r: ChangeHash) ensures r == chash(*self), { unimplemented!() }
+    // TRUSTED [K1]: two changes with the same hash have the same dependency list (no SHA-256 collisions).
+    #[verifier::external_body]
+    pub fn deps(&self) -> (r: &[ChangeHash]) ensures r@ == hdeps(chash(*self)), { unimplemented!() }
+    #[verifier::external_body]
+    pub fn seq(&self) -> (r: u64) ensures r == cseq(*self), { unimplemented!() }
+    #[verifier::external_body]
+    pub fn raw_bytes(&self) -> (r: &[u8]) ensures r@ == cbytes(*self), { unimplemented!() }
+}
+
+// ---- order: lexicographic on the bytes, as the derived Ord
+pub open spec fn lt_from(a: Seq<u8>, b: Seq<u8>, i: int) -> bool decreases 32 - i {
+    if i < 0 || i >= 32 { false } else { a[i] < b[i] || (a[i] == b[i] && lt_from(a, b, i + 1)) }
+}
+pub open spec fn hlt(a: ChangeHash, b: ChangeHash) -> bool { lt_from(a.0@, b.0@, 0) }
+pub open spec fn sorted_strict(v: Seq<ChangeHash>) -> bool { forall|i: int, j: int| 0 <= i < j < v.len() ==> hlt(#[trigger] v[i], #[trigger] v[j]) }
+
+proof fn lemma_lt_from(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>, i: int)
+    requires 0 <= i <= 32,
+    ensures !lt_from(a, a, i), lt_from(a, b, i) && lt_from(b, c, i) ==> lt_from(a, c, i),
+        lt_from(a, b, i) || lt_from(b, a, i) || forall|k: int| i <= k < 32 ==> a[k] == b[k],
+    decreases 32 - i
+{
+    if i < 32 {
+        lemma_lt_from(a, b, c, i + 1);
+        if a[i] == b[i] && !lt_from(a, b, i + 1) && !lt_from(b, a, i + 1) {
+            assert forall|k: int| i <= k < 32 implies a[k] == b[k] by { if k > i { } }
+        }
+    }
+}
+pub broadcast proof fn lemma_hlt_irrefl(a: ChangeHash) ensures !#[trigger] hlt(a, a) { lemma_lt_from(a.0@, a.0@, a.0@, 0); }
+pub broadcast proof fn lemma_hlt_trans(a: ChangeHash, b: ChangeHash, c: ChangeHash)
+    ensures #[trigger] hlt(a, b) && #[trigger] hlt(b, c) ==> hlt(a, c) { lemma_lt_from(a.0@, b.0@, c.0@, 0); }
+pub broadcast proof fn lemma_hlt_total(a: ChangeHash, b: ChangeHash) ensures #[trigger] hlt(a, b) || a == b || hlt(b, a) {
+    lemma_lt_from(a.0@, b.0@, b.0@, 0);
+    if !hlt(a, b) && !hlt(b, a) { assert(a.0 =~= b.0); }
+}
+pub broadcast group group_hash { lemma_rank_bound, lemma_rank_inj, lemma_vset_has, lemma_rset_has, lemma_gdeps }
+pub broadcast group group_hlt { lemma_hlt_irrefl, lemma_hlt_trans, lemma_hlt_total }
+
+pub fn hash_lt(a: &ChangeHash, b: &ChangeHash) -> (r: bool) ensures r == hlt(*a, *b) {
+    let mut i: usize = 0;
+    while i < 32
+        invariant 0 <= i <= 32, hlt(*a, *b) == lt_from(a.0@, b.0@, i as int),
+        decreases 32 - i
+    {
+        if a.0[i] < b.0[i] { return true; }
+        if a.0[i] > b.0[i] { return false; }
+        i += 1;
+    }
+    false
+}
+pub fn hash_eq(a: &ChangeHash, b: &ChangeHash) -> (r: bool) ensures r == (*a == *b) {
+    let mut i: usize = 0;
+    while i < 32
+        invariant 0 <= i <= 32, forall|k: int| 0 <= k < i ==> a.0[k] == b.0[k],
+        decreases 32 - i
+    { if a.0[i] != b.0[i] { return false; } i += 1; }
+    assert(a.0 =~= b.0);
+    true
+}
+// TRUSTED [K2]: the derived Hash/Eq of ChangeHash behave as a map key (same assumption vstd makes for u64 etc.).
+#[verifier::external_body]
+pub broadcast proof fn axiom_hash_key() ensures #[trigger] vstd::std_specs::hash::obeys_key_model::<ChangeHash>() { }
+} // verus!
+
+impl std::hash::Hash for ChangeHash {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.0.hash(state) }
+}
