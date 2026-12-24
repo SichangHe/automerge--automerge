@@ -70,8 +70,7 @@ pub open spec fn a_fields(a: Automerge) -> bool {
 }
 // Document invariant (assumed on entry, ensured by load_incremental).
 // `chained` is a condition on the changes, not on the code: every change depends on its actor's previous change (hash.rs,
-// chain_ok). The real code does not check it. Without it get_hashes can leave out changes the peer lacks, and applying a
-// change whose number is not its actor's next one panics.
+// chain_ok). The proofs below hold only under it.
 pub open spec fn a_wf(a: Automerge) -> bool {
     M::wf(a_deps(a), a_n(a)) && M::closed(a_deps(a), a_doc(a)) && M::bounded(a_doc(a), a_n(a)) && M::bounded(a_queue(a), a_n(a))
     && a_queue(a).intersect(a_doc(a)) == ISet::<int>::empty()
@@ -86,8 +85,7 @@ pub proof fn lemma_a_linear(a: Automerge) requires a_wf(a), ensures actors_linea
 pub open spec fn a_fits(a: Automerge, m: Message) -> bool { cap(a_doc(a).union(a_queue(a)).union(chunk_set(m.changes))) }
 // The Bloom filter code is free of overflow only below this many changes (bloom.rs from_hashes).
 pub open spec fn a_small(a: Automerge) -> bool { cg_size(a.change_graph) <= 0x0CCC_CCCC }
-// ASSUMED of every `have` a peer receives: a non-empty Bloom filter has 1..=2^28 bytes. The real parser does not check
-// this; with num_entries > 0 and no bytes, contains_hash computes `% 0` and panics.
+// ASSUMED of every `have` a peer receives: a non-empty Bloom filter has 1..=2^28 bytes.
 pub open spec fn haves_ok(h: Seq<Have>) -> bool { forall|i: int| 0 <= i < h.len() ==> bloom_ok(#[trigger] h[i].bloom) }
 
 

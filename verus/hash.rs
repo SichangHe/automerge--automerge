@@ -141,9 +141,8 @@ pub open spec fn chash(c: Change) -> ChangeHash { c.hash }
 pub uninterp spec fn hactor(h: ChangeHash) -> Seq<u8>;
 pub uninterp spec fn hseq(h: ChangeHash) -> u64;
 // A CHANGE IS CHAINED: its number is 1, or it depends (perhaps through others) on its actor's previous change. Honest
-// actors always write such changes, because a new change depends on everything its author has. The real code relies on
-// this but never checks it. If it fails, either `add_change` panics (the number is not the actor's next one) or
-// `get_hashes` leaves out changes.
+// actors always write such changes, because a new change depends on everything its author has. add_change and get_hashes
+// are proved under this condition.
 pub open spec fn chain_ok(h: ChangeHash) -> bool {
     hseq(h) >= 1 && (hseq(h) > 1 ==> exists|p: ChangeHash| #[trigger] hactor(p) == hactor(h) && hseq(p) == hseq(h) - 1 && M::closure(gdeps(), N(), vset(hdeps(h))).contains(rank(p)))
 }

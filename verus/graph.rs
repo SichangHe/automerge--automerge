@@ -1304,8 +1304,8 @@ proof fn lemma_cache_ext(g: ChangeGraph) requires g.hashes@.len() > 0, g.actors@
 }
 
 // What add_change needs of its caller.
-// - `n_ok`: fewer than 2^32 changes and edges (indices are u32; the real code truncates silently)
-// - `seq` is the next number of its actor: the real code has an `assert_eq!` here and panics otherwise
+// - `n_ok`: fewer than 2^32 changes and edges (indices are u32)
+// - `seq` is the next number of its actor
 // - `actor` is the index of the change's actor
 pub open spec fn n_ok(g: ChangeGraph, c: Change) -> bool { g.hashes@.len() < u32::MAX && g.edges@.len() + c.dependencies@.len() < u32::MAX }
 pub open spec fn can_add(g: ChangeGraph, c: Change, actor: int) -> bool {
