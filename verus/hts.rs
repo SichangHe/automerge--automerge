@@ -220,9 +220,14 @@ impl Automerge {
     }
     let ghost hset = hashes@.to_set();
     proof { vstd::set_lib::lemma_len_subset(hashes_to_send@, hset); } // CHANGE P2
+    proof {
+        assert forall|x: ChangeHash| #[trigger] hashes@.contains(x) implies ghas(g, x) && !ganc(g, ls, x) by {}
+        assert forall|x: ChangeHash| #[trigger] ghas(g, x) && !ganc(g, ls, x) implies hashes@.contains(x) by {}
+    }
     while stack.len() > 0
         invariant a_wf(*g), hset == hashes@.to_set(),
-            forall|x: ChangeHash| hashes@.contains(x) <==> (ghas(g, x) && !ganc(g, ls, x)),
+            forall|x: ChangeHash| #[trigger] hashes@.contains(x) ==> ghas(g, x) && !ganc(g, ls, x),
+            forall|x: ChangeHash| #[trigger] ghas(g, x) && !ganc(g, ls, x) ==> hashes@.contains(x),
             forall|d: ChangeHash, h: ChangeHash| #[trigger] mhas(dependents@, d, h) ==> hashes@.contains(h) && isdep(g, h, d),
             forall|h: ChangeHash, d: ChangeHash| hashes@.contains(h) && isdep(g, h, d) ==> mhas(dependents@, d, h),
             forall|x: ChangeHash| hashes_to_send@.contains(x) ==> hashes@.contains(x) && (seed(g, ls, have@, x) || exists|d: ChangeHash| isdep(g, x, d) && #[trigger] hashes_to_send@.contains(d)),
@@ -260,7 +265,8 @@ impl Automerge {
             }
             while m < deps.len()
                 invariant 0 <= m <= deps.len(), a_wf(*g), hset == hashes@.to_set(), deps@ == dependents@[hash]@, dependents@.contains_key(hash),
-                    forall|x: ChangeHash| hashes@.contains(x) <==> (ghas(g, x) && !ganc(g, ls, x)),
+                    forall|x: ChangeHash| #[trigger] hashes@.contains(x) ==> ghas(g, x) && !ganc(g, ls, x),
+            forall|x: ChangeHash| #[trigger] ghas(g, x) && !ganc(g, ls, x) ==> hashes@.contains(x),
                     forall|n: int| 0 <= n < deps.len() ==> hashes@.contains(#[trigger] deps@[n]) && isdep(g, deps@[n], hash),
                     forall|d: ChangeHash, h: ChangeHash| #[trigger] mhas(dependents@, d, h) ==> hashes@.contains(h) && isdep(g, h, d),
                     forall|h: ChangeHash, d: ChangeHash| hashes@.contains(h) && isdep(g, h, d) ==> mhas(dependents@, d, h),
