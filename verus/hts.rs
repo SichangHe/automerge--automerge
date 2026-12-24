@@ -7,6 +7,7 @@ use crate::model as M;
 use crate::hash::*;
 use crate::bloom::{BloomFilter, bloom_set, bloom_ok};
 use crate::conform::*;
+use crate::builder::*;
 verus! {
 broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, axiom_hash_key, vstd::seq_lib::group_seq_properties, vstd::seq::group_seq_axioms};
 

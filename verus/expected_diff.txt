@@ -115,13 +115,19 @@
 @@ -65 +88 @@
 -MessageBuilder::new(vec![], sync_state)
 +MessageBuilder::new(Vec::new(), sync_state)
-@@ -67,2 +90,25 @@
+@@ -67,2 +90,31 @@
 -let heads_unchanged = sync_state.last_sent_heads == our_heads;
 -let heads_equal = sync_state.their_heads.as_ref() == Some(&our_heads);
 +// Path by path: the builder holds send_set (ordinary branch) or the whole document (send_doc / one-third rule).
 +let ghost send = mb_cset(message_builder);
 +proof { lemma_reach_empty(d, n as nat); }
 +assert((send == M::send_set(d, n, p) || send == a_doc(*self)) && vset(mb_hashes(message_builder)) == send);
++// chunks without a change only come from saving a document without changes, and then `our_heads` is empty
++assert(chunks_ok(ChunkList(message_builder.changes)) || our_heads@.len() == 0) by {
++if send == a_doc(*self) && send == ISet::<int>::empty() && our_heads@.len() > 0 {
++assert(vset(our_heads@).contains(rank(our_heads@[0])));
++}
++}
 +let heads_unchanged = vec_eq(&sync_state.last_sent_heads, &our_heads);
 +proof {
 +if heads_unchanged { assert(vset(s0.last_sent_heads@) == vset(our_heads@)); }
@@ -143,19 +149,19 @@
 +if mb_hashes(message_builder).len() > 0 { assert(vset(mb_hashes(message_builder)).contains(rank(mb_hashes(message_builder)[0]))); }
 +} else { if mb_hashes(message_builder).len() == 0 { assert(vset(mb_hashes(message_builder)) =~= ISet::<int>::empty()); } }
 +}
-@@ -70,0 +117 @@
+@@ -70,0 +123 @@
 +assert(M::gen_s(d, n, p, bloom, fake, send).1 is None);
-@@ -73,0 +121 @@
+@@ -73,0 +127 @@
 +assert(M::gen_s(d, n, p, bloom, fake, send).1 is None);
-@@ -78,2 +126,3 @@
+@@ -78,2 +132,3 @@
 -sync_state.last_sent_heads.clone_from(&our_heads);
 -sync_state.sent_hashes.extend(message_builder.hashes());
 +// CHANGE [C21]: `clone_from(&x)` -> `= x.clone()`.
 +sync_state.last_sent_heads = our_heads.clone();
 +extend_hashes(&mut sync_state.sent_hashes, message_builder.hashes());
-@@ -81,0 +131 @@
+@@ -81,0 +137 @@
 +assert((0u8 | 4u8) == 4u8) by (bit_vector);
-@@ -85,6 +135 @@
+@@ -85,6 +141 @@
 -// When switching from read-only to read-write, we need the remote to
 -// clear its sent_hashes so it resends changes we previously ignored.
 -// Peers that advertise Capability::SyncReset understand the SyncReset
@@ -163,14 +169,14 @@
 -// local state, which triggers the same sent_hashes clearing via the
 -// existing "peer lost all data" code path.
 +assert(flags.0 == 4u8);
-@@ -97 +142 @@
+@@ -97 +148 @@
 -vec![]
 +Vec::new()
-@@ -101,0 +147,3 @@
+@@ -101,0 +153,3 @@
 +assert((4u8 & 1u8) == 0u8 && (4u8 & 2u8) == 0u8) by (bit_vector);
 +assert((!s0.needs_reset || !st_sr(s0)) ==> flags.0 == 4u8);
 +assert(sorted_strict(heads_to_send@)) by { assert(sorted_strict(our_heads@)); assert(heads_to_send@.len() == 0 || heads_to_send@ == our_heads@); }
-@@ -108,0 +157,6 @@
+@@ -108,0 +163,6 @@
 +assert(opt_set_eq(s0.their_heads));
 +assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty());
 +assert(abs_peer(*self, *sync_state) =~= M::gen_s(d, n, p, bloom, fake, send).0);
@@ -265,12 +271,18 @@
 -.collect::<Vec<_>>();
 +// CHANGE [C9]: itertools chain/unique/sorted -> union_sorted (trusted T13).
 +sync_state.shared_heads = union_sorted(&sync_state.shared_heads, &known_heads);
-@@ -68,0 +79,37 @@
+@@ -68,0 +79,43 @@
 +proof {
 +let p = abs_peer(a0, s0);
 +let m = abs_msg(msg0);
 +let s2 = a_doc(*self);
-+assert(changes_is_empty == (m.changes == ISet::<int>::empty()));
++// chunks without any change: the document is unchanged, and by msg_chunks_ok the peer's heads are empty
++if m.changes == ISet::<int>::empty() && !changes_is_empty {
++assert(p.queue.union(m.changes) =~= p.queue);
++lemma_drain_nothing(d, n, p.doc, p.queue, s2);
++assert(msg0.heads@.len() == 0);
++assert(m.heads =~= ISet::<int>::empty());
++}
 +assert(vset(before_heads@) == M::heads(d, p.doc));
 +// the heads vectors are strictly sorted, so Vec equality is set equality
 +if vset(msg0.heads@) == vset(before_heads@) { lemma_sorted_eq(msg0.heads@, before_heads@); }
@@ -324,7 +336,7 @@
 -pub(crate) fn reset(our_heads: Vec<ChangeHash>) -> Message {
 +pub(crate) fn reset(our_heads: Vec<ChangeHash>) -> (r: Message)
 +ensures r.heads@ == our_heads@, r.need@.len() == 0, r.have@.len() == 1, r.have@[0].last_sync@.len() == 0,
-+bloom_ok(r.have@[0].bloom), bloom_set(r.have@[0].bloom) == ISet::<int>::empty(), chunk_set(r.changes) == ISet::<int>::empty(),
++bloom_ok(r.have@[0].bloom), bloom_set(r.have@[0].bloom) == ISet::<int>::empty(), chunk_set(r.changes) == ISet::<int>::empty(), chunks_ok(r.changes),
 +r.flags is Some && r.flags->Some_0.0 == 4u8,
 +{
 @@ -9,0 +14 @@
@@ -1120,3 +1132,224 @@
 +let k = choose|k: int| 0 <= k < hashes.len() && rank(#[trigger] hashes@[k]) == x;
 +assert(has(filter, hashes@[k]));
 +}
+=== ChunkList::empty
+--- original sync.rs empty
++++ verus/builder.rs empty
+@@ -1 +1,4 @@
+-pub fn empty() -> Self {
++pub fn empty() -> (r: ChunkList)
++ensures chunk_set(r) == ISet::<int>::empty(), chunks_ok(r),
++{
++proof { lemma_bytes_empty(); }
+=== ChunkList::is_empty
+--- original sync.rs is_empty
++++ verus/builder.rs is_empty
+@@ -1 +1,4 @@
+-pub fn is_empty(&self) -> bool {
++pub fn is_empty(&self) -> (r: bool)
++ensures r == (self.0@.len() == 0), r ==> chunk_set(*self) == ISet::<int>::empty(),
++{
++proof { if self.0@.len() == 0 { lemma_bytes_empty(); assert(flat(self.0@) =~= Seq::<u8>::empty()); } }
+=== ChunkList::join
+--- original sync.rs join
++++ verus/builder.rs join
+@@ -1,5 +1,15 @@
+-pub(crate) fn join(&self) -> Vec<u8> {
+-let total: usize = self.0.iter().map(Vec::len).sum();
+-let mut result = Vec::with_capacity(total);
+-for v in &self.0 {
+-result.extend(v);
++pub(crate) fn join(&self) -> (r: Vec<u8>)
++ensures r@ == flat(self.0@), bytes_set(r@) == chunk_set(*self),
++{
++// CHANGE [B4]: the capacity hint (sum of the lengths) is dropped.
++let mut result = Vec::new();
++// CHANGE [B5]: `for v in &self.0` -> while loop; `extend(v)` -> `extend_from_slice`.
++let mut i = 0;
++while i < self.0.len()
++invariant 0 <= i <= self.0.len(), result@ == flat(self.0@.take(i as int)),
++decreases self.0.len() - i,
++{
++let v = &self.0[i];
++proof { assert(self.0@.take(i as int + 1).drop_last() =~= self.0@.take(i as int)); }
++result.extend_from_slice(v.as_slice());
++i += 1;
+@@ -6,0 +17 @@
++assert(self.0@.take(i as int) =~= self.0@);
+=== MessageBuilder::new
+--- original sync/message_builder.rs new
++++ verus/builder.rs new
+@@ -1 +1,4 @@
+-pub(super) fn new(changes: Vec<Change>, sync_state: &State) -> MessageBuilder<'static> {
++pub fn new(changes: Vec<Change>, sync_state: &State) -> (r: MessageBuilder)
++requires chgs_ok(changes@),
++ensures mb_new(r, chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
++{
+=== MessageBuilder::new_v1
+--- original sync/message_builder.rs new_v1
++++ verus/builder.rs new_v1
+@@ -1,6 +1,33 @@
+-fn new_v1(changes: Vec<Change>) -> MessageBuilder<'static> {
+-let hashes = Cow::Owned(changes.iter().map(|c| c.hash()).collect());
+-let changes = changes
+-.into_iter()
+-.map(|c| c.raw_bytes().to_vec())
+-.collect();
++fn new_v1(changes: Vec<Change>) -> (r: MessageBuilder)
++requires chgs_ok(changes@),
++ensures mb_new(r, chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
++{
++let hashes = collect_hashes(&changes);
++let ghost cs = changes@;
++// CHANGE [B8]: the iterator chain that copies the raw bytes of each change is a loop.
++let changes = {
++let mut out: Vec<Vec<u8>> = Vec::new();
++let mut i = 0;
++while i < changes.len()
++invariant 0 <= i <= changes.len(), cs == changes@, out@.len() == i, flat(out@) == raws(cs.take(i as int)),
++decreases changes.len() - i,
++{
++let c = &changes[i];
++let ghost before = out@;
++let mut b: Vec<u8> = Vec::new();
++b.extend_from_slice(c.raw_bytes());
++out.push(b);
++proof {
++assert(cs.take(i as int + 1).drop_last() =~= cs.take(i as int));
++assert(out@.drop_last() =~= before);
++assert(b@ =~= c.bytes@);
++}
++i += 1;
++}
++out
++};
++proof {
++assert(cs.take(cs.len() as int) =~= cs);
++axiom_bytes(cs);
++if cs.len() > 0 { assert(chgs_set(cs).contains(rank(chash(cs[0])))); }
++}
+=== MessageBuilder::new_empty_v2
+--- original sync/message_builder.rs new_empty_v2
++++ verus/builder.rs new_empty_v2
+@@ -1 +1,4 @@
+-fn new_empty_v2() -> MessageBuilder<'static> {
++fn new_empty_v2() -> (r: MessageBuilder)
++ensures mb_new(r, ISet::<int>::empty()), r.changes@.len() == 0,
++{
++proof { lemma_bytes_empty(); assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty()); }
+@@ -5 +8 @@
+-hashes: Cow::Owned(vec![]),
++hashes: Vec::new(),
+=== MessageBuilder::new_v2_from_changes
+--- original sync/message_builder.rs new_v2_from_changes
++++ verus/builder.rs new_v2_from_changes
+@@ -1,6 +1,22 @@
+-fn new_v2_from_changes(changes: Vec<Change>) -> MessageBuilder<'static> {
+-let hashes: Cow<'static, _> = Cow::Owned(changes.iter().map(|c| c.hash()).collect());
+-let size = changes.iter().map(|c| c.raw_bytes().len()).sum();
+-let mut encoded = Vec::with_capacity(size);
+-for c in changes {
+-encoded.extend_from_slice(c.raw_bytes())
++fn new_v2_from_changes(changes: Vec<Change>) -> (r: MessageBuilder)
++requires chgs_ok(changes@),
++ensures mb_new(r, chgs_set(changes@)), chunks_ok(ChunkList(r.changes)),
++{
++let hashes = collect_hashes(&changes);
++// CHANGE [B4]: the capacity hint (sum of the lengths) is dropped.
++let mut encoded: Vec<u8> = Vec::new();
++// CHANGE [B5]: `for c in changes` -> while loop.
++let mut i = 0;
++while i < changes.len()
++invariant 0 <= i <= changes.len(), encoded@ == raws(changes@.take(i as int)),
++decreases changes.len() - i,
++{
++let c = &changes[i];
++proof { assert(changes@.take(i as int + 1).drop_last() =~= changes@.take(i as int)); }
++encoded.extend_from_slice(c.raw_bytes());
++i += 1;
++}
++proof {
++assert(changes@.take(i as int) =~= changes@); axiom_bytes(changes@);
++if changes@.len() > 0 { assert(chgs_set(changes@).contains(rank(chash(changes@[0])))); }
++else { assert(raws(changes@) =~= Seq::<u8>::empty()); }
+=== MessageBuilder::new_v2
+--- original sync/message_builder.rs new_v2
++++ verus/builder.rs new_v2
+@@ -1 +1,4 @@
+-pub(super) fn new_v2<'b>(data: Vec<u8>, hashes: Cow<'b, [ChangeHash]>) -> MessageBuilder<'b> {
++pub fn new_v2(data: Vec<u8>, hashes: Vec<ChangeHash>) -> (r: MessageBuilder)
++requires bytes_set(data@) == vset(hashes@),
++ensures mb_new(r, vset(hashes@)), data@.len() == 0 ==> r.changes@.len() == 0,
++{
+@@ -2,0 +6 @@
++proof { lemma_bytes_empty(); assert(data@ =~= Seq::<u8>::empty()); }
+@@ -5 +9 @@
+-MessageBuilder {
++let r = MessageBuilder {
+@@ -12,0 +17,3 @@
++};
++proof { let s = r.changes@; assert(s.drop_last() =~= Seq::<Vec<u8>>::empty()); reveal_with_fuel(flat, 2); assert(flat(s) =~= data@); }
++r
+@@ -14 +20,0 @@
+-}
+=== MessageBuilder::is_empty
+--- original sync/message_builder.rs is_empty
++++ verus/builder.rs is_empty
+@@ -1 +1,3 @@
+-pub(super) fn is_empty(&self) -> bool {
++pub fn is_empty(&self) -> (r: bool)
++ensures r == (mb_hashes(*self).len() == 0),
++{
+=== MessageBuilder::hashes
+--- original sync/message_builder.rs hashes
++++ verus/builder.rs hashes
+@@ -1,2 +1,4 @@
+-pub(super) fn hashes(&self) -> impl Iterator<Item = &ChangeHash> {
+-self.hashes.iter()
++pub fn hashes(&self) -> (r: &Vec<ChangeHash>)
++ensures r@ == mb_hashes(*self),
++{
++&self.hashes
+=== MessageBuilder::heads
+--- original sync/message_builder.rs heads
++++ verus/builder.rs heads
+@@ -1 +1,3 @@
+-pub(super) fn heads(mut self, heads: Vec<ChangeHash>) -> Self {
++pub fn heads(mut self, heads: Vec<ChangeHash>) -> (r: Self)
++ensures r == (MessageBuilder { heads: heads, ..self }),
++{
+=== MessageBuilder::need
+--- original sync/message_builder.rs need
++++ verus/builder.rs need
+@@ -1 +1,3 @@
+-pub(super) fn need(mut self, need: Vec<ChangeHash>) -> Self {
++pub fn need(mut self, need: Vec<ChangeHash>) -> (r: Self)
++ensures r == (MessageBuilder { need: need, ..self }),
++{
+=== MessageBuilder::have
+--- original sync/message_builder.rs have
++++ verus/builder.rs have
+@@ -1 +1,3 @@
+-pub(super) fn have(mut self, have: Vec<Have>) -> Self {
++pub fn have(mut self, have: Vec<Have>) -> (r: Self)
++ensures r == (MessageBuilder { have: have, ..self }),
++{
+=== MessageBuilder::flags
+--- original sync/message_builder.rs flags
++++ verus/builder.rs flags
+@@ -1 +1,3 @@
+-pub(super) fn flags(mut self, flags: Option<MessageFlags>) -> Self {
++pub fn flags(mut self, flags: Option<MessageFlags>) -> (r: Self)
++ensures r == (MessageBuilder { flags: flags, ..self }),
++{
+=== MessageBuilder::build
+--- original sync/message_builder.rs build
++++ verus/builder.rs build
+@@ -1 +1,3 @@
+-pub(super) fn build(self) -> Message {
++pub fn build(self) -> (r: Message)
++ensures r == (Message { heads: self.heads, need: self.need, have: self.have, changes: ChunkList(self.changes), flags: self.flags, version: self.version }),
++{
+@@ -6 +8 @@
+-changes: super::ChunkList::from(self.changes),
++changes: ChunkList::from(self.changes),

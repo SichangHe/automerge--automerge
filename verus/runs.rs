@@ -3,6 +3,7 @@ use vstd::prelude::*;
 use crate::model as M;
 use crate::hash::*;
 use crate::conform::*;
+use crate::builder::*;
 
 verus! {
 

@@ -2,6 +2,7 @@
 use vstd::prelude::*;
 use crate::model as M;
 use crate::conform::*;
+use crate::builder::*;
 use crate::runs::*;
 
 verus! {

@@ -42,13 +42,28 @@ ITEMS = [
     ("BloomFilter::contains_hash", "sync/bloom.rs", r"impl BloomFilter \{", "contains_hash", r"impl BloomFilter", "contains_hash", "bloom.rs"),
     ("Automerge::get_hashes_to_send", "sync.rs", r"impl Automerge \{", "get_hashes_to_send", r"impl Automerge", "get_hashes_to_send", "hts.rs"),
     ("BloomFilter::from_hashes", "sync/bloom.rs", r"impl BloomFilter \{", "from_hashes", r"impl BloomFilter", "from_hashes", "bloom.rs"),
+    ("ChunkList::empty", "sync.rs", r"impl ChunkList \{", "empty", r"impl ChunkList", "empty", "builder.rs"),
+    ("ChunkList::is_empty", "sync.rs", r"impl ChunkList \{", "is_empty", r"impl ChunkList", "is_empty", "builder.rs"),
+    ("ChunkList::join", "sync.rs", r"impl ChunkList \{", "join", r"impl ChunkList", "join", "builder.rs"),
+    ("MessageBuilder::new", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "new", r"impl MessageBuilder", "new", "builder.rs"),
+    ("MessageBuilder::new_v1", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "new_v1", r"impl MessageBuilder", "new_v1", "builder.rs"),
+    ("MessageBuilder::new_empty_v2", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "new_empty_v2", r"impl MessageBuilder", "new_empty_v2", "builder.rs"),
+    ("MessageBuilder::new_v2_from_changes", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "new_v2_from_changes", r"impl MessageBuilder", "new_v2_from_changes", "builder.rs"),
+    ("MessageBuilder::new_v2", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "new_v2", r"impl MessageBuilder", "new_v2", "builder.rs"),
+    ("MessageBuilder::is_empty", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "is_empty", r"impl MessageBuilder", "is_empty", "builder.rs"),
+    ("MessageBuilder::hashes", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "hashes", r"impl MessageBuilder", "hashes", "builder.rs"),
+    ("MessageBuilder::heads", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "heads", r"impl MessageBuilder", "heads", "builder.rs"),
+    ("MessageBuilder::need", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "need", r"impl MessageBuilder", "need", "builder.rs"),
+    ("MessageBuilder::have", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "have", r"impl MessageBuilder", "have", "builder.rs"),
+    ("MessageBuilder::flags", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "flags", r"impl MessageBuilder", "flags", "builder.rs"),
+    ("MessageBuilder::build", "sync/message_builder.rs", r"impl<'a> MessageBuilder<'a>", "build", r"impl MessageBuilder", "build", "builder.rs"),
 ]
 
 def cut(text, anchor, fn):
     m = re.search(anchor, text)
     if not m:
         sys.exit("anchor not found: " + anchor)
-    m2 = re.compile(r"^[ \t]*(?:pub(?:\([a-z]+\))? )?fn " + re.escape(fn) + r"\b", re.M).search(text, m.start())
+    m2 = re.compile(r"^[ \t]*(?:pub(?:\([a-z]+\))? )?fn " + re.escape(fn) + r"(?=[(<])", re.M).search(text, m.start())
     if not m2:
         sys.exit("fn not found: " + fn)
     start = text.rfind("\n", 0, m2.start()) + 1

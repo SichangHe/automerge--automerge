@@ -132,22 +132,19 @@ pub proof fn lemma_wf_is_acyclic() ensures M::wf(gdeps(), N()) <==> acyclic() {
     }
 }
 
-// ---- the change (contents opaque)
-#[verifier::external_body]
-pub struct Change { _p: () }
-pub uninterp spec fn chash(c: Change) -> ChangeHash;
-pub uninterp spec fn cseq(c: Change) -> u64;
-pub uninterp spec fn cbytes(c: Change) -> Seq<u8>;   // raw_bytes()
+// ---- the change. CHANGE [H2]: the real `Change` wraps a parsed `StoredChange`; here only the fields these proofs use.
+pub struct Change { pub hash: ChangeHash, pub dependencies: Vec<ChangeHash>, pub seq: u64, pub bytes: Vec<u8> }
+pub open spec fn chash(c: Change) -> ChangeHash { c.hash }
+// `bytes` is the encoding of a change with hash `h` (a complete, valid change chunk)
+pub uninterp spec fn encodes(bytes: Seq<u8>, h: ChangeHash) -> bool;
+// What holds of every change the library itself builds or parses [K1]: its hash fixes its dependency list (no two
+// changes with the same SHA-256 hash), and its raw bytes are its encoding. Assumed where a `Change` is made.
+pub open spec fn change_ok(c: Change) -> bool { c.dependencies@ == hdeps(c.hash) && encodes(c.bytes@, c.hash) }
 impl Change {
-    #[verifier::external_body]
-    pub fn hash(&self) -> (r: ChangeHash) ensures r == chash(*self), { unimplemented!() }
-    // TRUSTED [K1]: two changes with the same hash have the same dependency list (no SHA-256 collisions).
-    #[verifier::external_body]
-    pub fn deps(&self) -> (r: &[ChangeHash]) ensures r@ == hdeps(chash(*self)), { unimplemented!() }
-    #[verifier::external_body]
-    pub fn seq(&self) -> (r: u64) ensures r == cseq(*self), { unimplemented!() }
-    #[verifier::external_body]
-    pub fn raw_bytes(&self) -> (r: &[u8]) ensures r@ == cbytes(*self), { unimplemented!() }
+    pub fn hash(&self) -> (r: ChangeHash) ensures r == chash(*self), { self.hash }
+    pub fn deps(&self) -> (r: &[ChangeHash]) ensures r@ == self.dependencies@, { self.dependencies.as_slice() }
+    pub fn seq(&self) -> (r: u64) ensures r == self.seq, { self.seq }
+    pub fn raw_bytes(&self) -> (r: &[u8]) ensures r@ == self.bytes@, { self.bytes.as_slice() }
 }
 
 // ---- order: lexicographic on the bytes, as the derived Ord

@@ -2,6 +2,7 @@
 pub mod model;
 pub mod hash;
 pub mod bloom;
+pub mod builder;
 pub mod conform;
 pub mod runs;
 pub mod hts;

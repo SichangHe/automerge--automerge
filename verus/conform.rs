@@ -12,6 +12,7 @@ use crate::model as M;
 use crate::hash::*;
 use vstd::std_specs::cmp::PartialEqSpec;
 use crate::bloom::{BloomFilter, bloom_set, bloom_ok};
+use crate::builder::*;
 
 verus! {
 broadcast use {group_hash, group_hlt, lemma_obeys_cmp};
@@ -33,27 +34,10 @@ pub open spec fn abs_have(h: Have) -> M::Have { M::Have { last_sync: vset(h.last
 pub open spec fn abs_haves(v: Seq<Have>) -> Seq<M::Have> { Seq::new(v.len(), |i: int| abs_have(v[i])) }
 
 // ---- Change, ChunkList, PatchLog, errors
+pub open spec fn chgs_ok(v: Seq<Change>) -> bool { forall|i: int| 0 <= i < v.len() ==> change_ok(#[trigger] v[i]) }
 pub open spec fn chgs_set(v: Seq<Change>) -> ISet<int> { ISet::new(|x: int| exists|i: int| 0 <= i < v.len() && rank(chash(#[trigger] v[i])) == x) }
 
-#[verifier::external_body]
-pub struct ChunkList { _p: () }
-// the set of change hashes encoded in the chunks
-pub uninterp spec fn chunk_set(c: ChunkList) -> ISet<int>;
-pub uninterp spec fn bytes_set(b: Seq<u8>) -> ISet<int>;
-impl ChunkList {
-    // TRUSTED [T3]: an empty chunk list encodes no change.
-    #[verifier::external_body]
-    pub fn empty() -> (r: ChunkList) ensures chunk_set(r) == ISet::<int>::empty(),
-    { unimplemented!() }
-    // TRUSTED [T3]: is_empty (no chunks) holds exactly when the encoded change set is empty.
-    #[verifier::external_body]
-    pub fn is_empty(&self) -> (r: bool) ensures r == (chunk_set(*self) == ISet::<int>::empty()),
-    { unimplemented!() }
-    // TRUSTED [T3]: join concatenates the chunks; the same changes are encoded.
-    #[verifier::external_body]
-    pub fn join(&self) -> (r: Vec<u8>) ensures bytes_set(r@) == chunk_set(*self),
-    { unimplemented!() }
-}
+// ChunkList and MessageBuilder are copied and proved in builder.rs; `Change` is in hash.rs.
 
 #[verifier::external_body]
 pub struct PatchLog { _p: () }
@@ -288,63 +272,6 @@ pub struct State {
     pub needs_reset: bool,
 }
 
-// ---- message builder (opaque). CHANGE [C5]: real MessageBuilder holds a Cow of hashes; here opaque with specs.
-#[verifier::external_body]
-pub struct MessageBuilder { _p: () }
-pub uninterp spec fn mb_hashes(b: MessageBuilder) -> Seq<ChangeHash>;
-pub uninterp spec fn mb_cset(b: MessageBuilder) -> ISet<int>;   // hashes of the encoded changes
-pub uninterp spec fn mb_heads(b: MessageBuilder) -> Seq<ChangeHash>;
-pub uninterp spec fn mb_need(b: MessageBuilder) -> Seq<ChangeHash>;
-pub uninterp spec fn mb_have(b: MessageBuilder) -> Seq<Have>;
-pub uninterp spec fn mb_flags(b: MessageBuilder) -> Option<MessageFlags>;
-
-impl MessageBuilder {
-    // TRUSTED [T5]: the builder for a list of changes records exactly their hashes, and encodes them.
-    #[verifier::external_body]
-    pub fn new(changes: Vec<Change>, sync_state: &State) -> (r: MessageBuilder)
-        ensures vset(mb_hashes(r)) == chgs_set(changes@), mb_cset(r) == chgs_set(changes@),
-            mb_heads(r).len() == 0, mb_need(r).len() == 0, mb_have(r).len() == 0, mb_flags(r) is None,
-    { unimplemented!() }
-    // TRUSTED [T14]: the V2 builder records the given hashes and encodes the changes in `data` (the saved document);
-    // no heads, need, have, flags. (Real code: empty `data` gives `new_empty_v2`, with no hashes either way.)
-    #[verifier::external_body]
-    pub fn new_v2(data: Vec<u8>, hashes: Vec<ChangeHash>) -> (r: MessageBuilder)
-        ensures vset(mb_hashes(r)) == vset(hashes@), mb_cset(r) == bytes_set(data@),
-            mb_heads(r).len() == 0, mb_need(r).len() == 0, mb_have(r).len() == 0, mb_flags(r) is None,
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn is_empty(&self) -> (r: bool) ensures r == (mb_hashes(*self).len() == 0), { unimplemented!() }
-    // CHANGE [C6]: returns &Vec<ChangeHash> instead of an iterator.
-    #[verifier::external_body]
-    pub fn hashes(&self) -> (r: &Vec<ChangeHash>) ensures r@ == mb_hashes(*self), { unimplemented!() }
-    #[verifier::external_body]
-    pub fn heads(self, h: Vec<ChangeHash>) -> (r: MessageBuilder)
-        ensures mb_heads(r) == h@, mb_need(r) == mb_need(self), mb_have(r) == mb_have(self), mb_flags(r) == mb_flags(self),
-            mb_cset(r) == mb_cset(self), mb_hashes(r) == mb_hashes(self),
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn have(self, h: Vec<Have>) -> (r: MessageBuilder)
-        ensures mb_have(r) == h@, mb_need(r) == mb_need(self), mb_heads(r) == mb_heads(self), mb_flags(r) == mb_flags(self),
-            mb_cset(r) == mb_cset(self), mb_hashes(r) == mb_hashes(self),
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn need(self, h: Vec<ChangeHash>) -> (r: MessageBuilder)
-        ensures mb_need(r) == h@, mb_have(r) == mb_have(self), mb_heads(r) == mb_heads(self), mb_flags(r) == mb_flags(self),
-            mb_cset(r) == mb_cset(self), mb_hashes(r) == mb_hashes(self),
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn flags(self, f: Option<MessageFlags>) -> (r: MessageBuilder)
-        ensures mb_flags(r) == f, mb_need(r) == mb_need(self), mb_have(r) == mb_have(self), mb_heads(r) == mb_heads(self),
-            mb_cset(r) == mb_cset(self), mb_hashes(r) == mb_hashes(self),
-    { unimplemented!() }
-    // TRUSTED [T5]: build puts the recorded fields in the message.
-    #[verifier::external_body]
-    pub fn build(self) -> (r: Message)
-        ensures r.heads@ == mb_heads(self), r.need@ == mb_need(self), r.have@ == mb_have(self),
-            r.flags == mb_flags(self), chunk_set(r.changes) == mb_cset(self),
-    { unimplemented!() }
-}
-
 // ---- document operations (all trusted) -----------------------------------------------------------
 impl Automerge {
     // TRUSTED [T6]: heads of the applied changes, as a strictly sorted vector.
@@ -367,7 +294,7 @@ impl Automerge {
     #[verifier::external_body]
     pub fn get_changes_by_hashes(&self, hashes: &Vec<ChangeHash>) -> (r: Result<Vec<Change>, AutomergeError>)
         requires vset(hashes@).subset_of(a_doc(*self)),
-        ensures r is Ok, r is Ok ==> chgs_set(r->Ok_0@) == vset(hashes@),
+        ensures r is Ok, r is Ok ==> chgs_set(r->Ok_0@) == vset(hashes@) && chgs_ok(r->Ok_0@),
     { unimplemented!() }
     // TRUSTED [T14]: the saved document encodes exactly the applied changes.
     #[verifier::external_body]
@@ -815,7 +742,7 @@ pub fn has_cap(caps: &Vec<Capability>, which: u8) -> (r: bool)
 impl Message {
     pub(crate) fn reset(our_heads: Vec<ChangeHash>) -> (r: Message)
         ensures r.heads@ == our_heads@, r.need@.len() == 0, r.have@.len() == 1, r.have@[0].last_sync@.len() == 0,
-            bloom_ok(r.have@[0].bloom), bloom_set(r.have@[0].bloom) == ISet::<int>::empty(), chunk_set(r.changes) == ISet::<int>::empty(),
+            bloom_ok(r.have@[0].bloom), bloom_set(r.have@[0].bloom) == ISet::<int>::empty(), chunk_set(r.changes) == ISet::<int>::empty(), chunks_ok(r.changes),
             r.flags is Some && r.flags->Some_0.0 == 4u8,
     {
         Message {
@@ -867,13 +794,13 @@ pub open spec fn st_wf(s: State, a: Automerge) -> bool {
 // Messages the model can describe: heads sorted, at most one have, change hashes below n; flags (if present) do not
 // carry SYNC_RESET or READ_ONLY (these two are not modelled).
 pub open spec fn msg_wf(m: Message, a: Automerge) -> bool {
-    sorted_strict(m.heads@) && m.have@.len() <= 1 && haves_ok(m.have@) && M::bounded(chunk_set(m.changes), a_n(a))
+    sorted_strict(m.heads@) && m.have@.len() <= 1 && haves_ok(m.have@) && msg_chunks_ok(m) && M::bounded(chunk_set(m.changes), a_n(a))
     && (match m.flags { Some(f) => f.0 & 1 == 0 && f.0 & 2 == 0, None => true })
 }
 // What a generated message must satisfy so that the peer may call receive_sync_message on it (see msg_wf): the
 // heads are sorted and the flags carry neither SYNC_RESET nor READ_ONLY. (bounded changes and <= 1 have follow from gen_post.)
 pub open spec fn out_wf(r: Option<Message>) -> bool {
-    match r { None => true, Some(m) => sorted_strict(m.heads@) && haves_ok(m.have@) && (match m.flags { Some(f) => f.0 & 1 == 0 && f.0 & 2 == 0, None => true }) }
+    match r { None => true, Some(m) => sorted_strict(m.heads@) && haves_ok(m.have@) && msg_chunks_ok(m) && (match m.flags { Some(f) => f.0 & 1 == 0 && f.0 & 2 == 0, None => true }) }
 }
 // Fragment of generate_sync_message that the model describes: no read-only mode (either side). Peer capabilities
 // (MessageV2, SyncReset) are unrestricted: whole-document sends are the model's GenDoc step.
@@ -951,6 +878,27 @@ pub proof fn lemma_hts_subset(d: M::Deps, n: int, s: ISet<int>, have: Seq<M::Hav
     assert forall|x: int| hts.contains(x) implies s.contains(x) by {}
 }
 
+
+// draining a queue in which nothing is ready changes nothing
+pub proof fn lemma_drain_nothing(d: M::Deps, n: int, s: ISet<int>, q: ISet<int>, s2: ISet<int>)
+    requires M::wf(d, n), M::drain_ok(d, s, q, s2), forall|c: int| #[trigger] q.contains(c) ==> !d(c).subset_of(s),
+    ensures s2 == s,
+{
+    assert forall|c: int| s2.contains(c) implies s.contains(c) by { lemma_drain_nothing_at(d, n, s, q, s2, c); }
+    assert(s2 =~= s);
+}
+proof fn lemma_drain_nothing_at(d: M::Deps, n: int, s: ISet<int>, q: ISet<int>, s2: ISet<int>, c: int)
+    requires M::wf(d, n), M::drain_ok(d, s, q, s2), forall|c: int| #[trigger] q.contains(c) ==> !d(c).subset_of(s), s2.contains(c),
+    ensures s.contains(c),
+    decreases c,
+{
+    if !s.contains(c) {
+        assert(q.contains(c));
+        let x = choose|x: int| d(c).contains(x) && !s.contains(x);
+        assert(d(c).contains(x) && !s.contains(x));
+        lemma_drain_nothing_at(d, n, s, q, s2, x);
+    }
+}
 
 // the contract of receiving a message: on Ok, the effect is the model's Recv step (with s2 = the new document);
 // on Err, only in_flight was cleared in the modelled state (the document is unspecified).
@@ -1096,6 +1044,12 @@ impl Automerge {
         let ghost send = mb_cset(message_builder);
         proof { lemma_reach_empty(d, n as nat); }
         assert((send == M::send_set(d, n, p) || send == a_doc(*self)) && vset(mb_hashes(message_builder)) == send);
+        // chunks without a change only come from saving a document without changes, and then `our_heads` is empty
+        assert(chunks_ok(ChunkList(message_builder.changes)) || our_heads@.len() == 0) by {
+            if send == a_doc(*self) && send == ISet::<int>::empty() && our_heads@.len() > 0 {
+                assert(vset(our_heads@).contains(rank(our_heads@[0])));
+            }
+        }
 
         let heads_unchanged = vec_eq(&sync_state.last_sent_heads, &our_heads);
         proof {
@@ -1286,7 +1240,13 @@ impl Automerge {
             let p = abs_peer(a0, s0);
             let m = abs_msg(msg0);
             let s2 = a_doc(*self);
-            assert(changes_is_empty == (m.changes == ISet::<int>::empty()));
+            // chunks without any change: the document is unchanged, and by msg_chunks_ok the peer's heads are empty
+            if m.changes == ISet::<int>::empty() && !changes_is_empty {
+                assert(p.queue.union(m.changes) =~= p.queue);
+                lemma_drain_nothing(d, n, p.doc, p.queue, s2);
+                assert(msg0.heads@.len() == 0);
+                assert(m.heads =~= ISet::<int>::empty());
+            }
             assert(vset(before_heads@) == M::heads(d, p.doc));
             // the heads vectors are strictly sorted, so Vec equality is set equality
             if vset(msg0.heads@) == vset(before_heads@) { lemma_sorted_eq(msg0.heads@, before_heads@); }
