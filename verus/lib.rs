@@ -5,5 +5,8 @@ pub mod bloom;
 pub mod builder;
 pub mod conform;
 pub mod runs;
+pub mod graph;
+pub mod staging;
+pub mod doc;
 pub mod hts;
 pub mod recverr;

@@ -135,11 +135,23 @@ pub proof fn lemma_wf_is_acyclic() ensures M::wf(gdeps(), N()) <==> acyclic() {
 // ---- the change. CHANGE [H2]: the real `Change` wraps a parsed `StoredChange`; here only the fields these proofs use.
 pub struct Change { pub hash: ChangeHash, pub dependencies: Vec<ChangeHash>, pub seq: u64, pub bytes: Vec<u8> }
 pub open spec fn chash(c: Change) -> ChangeHash { c.hash }
+// The actor that made a change and the change's position (1, 2, ...) among that actor's changes. Both are part of the
+// hashed content, so they are functions of the hash.
+pub uninterp spec fn hactor(h: ChangeHash) -> int;
+pub uninterp spec fn hseq(h: ChangeHash) -> u64;
+// ACTORS ARE LINEAR: of two changes by one actor in the document, the later one depends (perhaps through others) on the
+// earlier one. The real code relies on this but does not check it: `add_change` only checks that the numbers are 1, 2, 3, ...
+#[verifier::opaque]
+pub open spec fn actors_linear(doc: ISet<int>) -> bool {
+    forall|x: ChangeHash, y: ChangeHash| #![trigger rank(x), rank(y)]
+        doc.contains(rank(x)) && doc.contains(rank(y)) && hactor(x) == hactor(y) && hseq(x) < hseq(y)
+            ==> M::closure(gdeps(), N(), ISet::empty().insert(rank(y))).contains(rank(x))
+}
 // `bytes` is the encoding of a change with hash `h` (a complete, valid change chunk)
 pub uninterp spec fn encodes(bytes: Seq<u8>, h: ChangeHash) -> bool;
-// What holds of every change the library itself builds or parses [K1]: its hash fixes its dependency list (no two
-// changes with the same SHA-256 hash), and its raw bytes are its encoding. Assumed where a `Change` is made.
-pub open spec fn change_ok(c: Change) -> bool { c.dependencies@ == hdeps(c.hash) && encodes(c.bytes@, c.hash) }
+// What holds of every change the library itself builds or parses [K1]: its hash fixes its dependency list and number (no
+// two changes with the same SHA-256 hash), and its raw bytes are its encoding. Assumed where a `Change` is made.
+pub open spec fn change_ok(c: Change) -> bool { c.dependencies@ == hdeps(c.hash) && c.seq == hseq(c.hash) && encodes(c.bytes@, c.hash) }
 impl Change {
     pub fn hash(&self) -> (r: ChangeHash) ensures r == chash(*self), { self.hash }
     pub fn deps(&self) -> (r: &[ChangeHash]) ensures r@ == self.dependencies@, { self.dependencies.as_slice() }

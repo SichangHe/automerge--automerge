@@ -29,7 +29,9 @@ pub open spec fn cfg_d(c: Cfg) -> M::Deps { a_deps(c.a[0]) }
 pub open spec fn cfg_n(c: Cfg) -> int { a_n(c.a[0]) }
 
 pub open spec fn gen_rel(c: Cfg, c2: Cfg, who: int, s1: State, r: Option<Message>) -> bool {
-    a_small(c.a[who]) && gen_post(c.a[who], c.s[who], s1, r)   // a_small: hypothesis of generate_sync_message
+    // a_small and a_linear are hypotheses of generate_sync_message: below 0x0CCC_CCCC changes, and in this document each
+    // actor's later changes depend on its earlier ones (not checked by the real code; see conform.rs)
+    a_small(c.a[who]) && a_linear(c.a[who]) && gen_post(c.a[who], c.s[who], s1, r)
     && c2.a == c.a && c2.s == c.s.update(who, s1)
     && c2.net == (match r { Some(m) => c.net.update(who, c.net[who].insert(abs_msg(m))), None => c.net })
 }

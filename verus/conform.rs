@@ -7,12 +7,14 @@
 // `verus/check_diff.py` diffs every copied function against the original source; the diff must equal
 // `verus/expected_diff.txt`, so every change is visible.
 use vstd::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use crate::model as M;
 use crate::hash::*;
 use vstd::std_specs::cmp::PartialEqSpec;
 use crate::bloom::{BloomFilter, bloom_set, bloom_ok};
 use crate::builder::*;
+use crate::graph::{ChangeGraph, cg_doc, cg_size, g_inv, is_head};
+use crate::staging::{StagedChanges, staged_ok};
 
 verus! {
 broadcast use {group_hash, group_hlt, lemma_obeys_cmp};
@@ -49,25 +51,31 @@ impl PatchLog {
 #[derive(Debug)]
 pub struct AutomergeError { _p: () }
 
-// ---- the document. CHANGE [C2]: Automerge is reduced to its change graph; the change queue (`staged`) and
-// the dependency function are part of the abstract graph.
-#[verifier::external_body]
-pub struct ChangeGraph { _p: () }
-pub uninterp spec fn cg_doc(g: ChangeGraph) -> ISet<int>;     // applied changes
-pub uninterp spec fn cg_queue(g: ChangeGraph) -> ISet<int>;   // queued (not yet applicable) changes
-pub uninterp spec fn cg_size(g: ChangeGraph) -> nat;          // number of stored changes
-
-pub struct Automerge { pub change_graph: ChangeGraph }
-pub open spec fn a_doc(a: Automerge) -> ISet<int> { cg_doc(a.change_graph) }
-pub open spec fn a_queue(a: Automerge) -> ISet<int> { cg_queue(a.change_graph) }
+// ---- the document. CHANGE [C2]: Automerge is reduced to the fields the sync code uses: the change graph (graph.rs), the
+// heads (`deps`) and the changes waiting for their dependencies (`staged`, staging.rs). Operations are not modelled.
+pub struct Automerge { pub change_graph: ChangeGraph, pub deps: HashSet<ChangeHash>, pub staged: StagedChanges }
+pub open spec fn a_doc(a: Automerge) -> ISet<int> { cg_doc(a.change_graph) }          // applied changes
+pub open spec fn a_queue(a: Automerge) -> ISet<int> { chgs_set(a.staged.changes@) }   // queued changes
 pub open spec fn a_deps(a: Automerge) -> M::Deps { gdeps() }
 pub open spec fn a_n(a: Automerge) -> int { N() }
+// the concrete fields agree with each other: graph invariant, `deps` holds the heads, the queue is well formed
+#[verifier::opaque]
+pub open spec fn a_fields(a: Automerge) -> bool {
+    &&& g_inv(a.change_graph) && staged_ok(a.staged)
+    &&& forall|h: ChangeHash| #[trigger] a.deps@.contains(h) <==> is_head(a.change_graph.hashes@, h)
+}
 // document invariant (assumed on entry, ensured by load_incremental)
 pub open spec fn a_wf(a: Automerge) -> bool {
     M::wf(a_deps(a), a_n(a)) && M::closed(a_deps(a), a_doc(a)) && M::bounded(a_doc(a), a_n(a)) && M::bounded(a_queue(a), a_n(a))
     && a_queue(a).intersect(a_doc(a)) == ISet::<int>::empty()
     && (forall|c: int| #[trigger] a_queue(a).contains(c) ==> !a_deps(a)(c).subset_of(a_doc(a)))
+    && a_fields(a)
 }
+pub proof fn lemma_a_graph(a: Automerge) requires a_wf(a), ensures g_inv(a.change_graph), { reveal(a_fields); }
+// ASSUMED wherever generate_sync_message runs: in this document, each actor's later changes depend on its earlier ones
+// (hash.rs, actors_linear). The real code does not check it. Without it get_hashes can leave out changes the peer lacks,
+// and those are then never sent.
+pub open spec fn a_linear(a: Automerge) -> bool { actors_linear(a_doc(a)) }
 // The Bloom filter code is free of overflow only below this many changes (bloom.rs from_hashes).
 pub open spec fn a_small(a: Automerge) -> bool { cg_size(a.change_graph) <= 0x0CCC_CCCC }
 // ASSUMED of every `have` a peer receives: a non-empty Bloom filter has 1..=2^28 bytes. The real parser does not check
@@ -208,28 +216,6 @@ pub proof fn lemma_sent_eq(d: M::Deps, n: int, doc: ISet<int>, l: ISet<int>, mis
     }
 }
 
-impl ChangeGraph {
-    // TRUSTED [T4]: get_hashes(h) = all applied changes that are not ancestors-or-self of h.
-    // (h must be applied changes: the real code's behaviour on unknown hashes is not examined.)
-    // get_hashes(&[]) returns every applied change (`Cow::Borrowed(&self.hashes)`); it is the model's closure(empty) = empty case.
-    // CHANGE [C3]: returns Vec instead of Cow<[ChangeHash]>.
-    #[verifier::external_body]
-    pub fn get_hashes(&self, have_deps: &Vec<ChangeHash>) -> (r: Vec<ChangeHash>)
-        requires vset(have_deps@).subset_of(cg_doc(*self)),
-        ensures vset(r@) == cg_doc(*self).difference(M::closure(gdeps(), N(), vset(have_deps@))),
-            r@.len() <= cg_size(*self),
-    { unimplemented!() }
-    // TRUSTED [T15]: the dependencies of an applied change (real `deps` is an iterator over the parent edge list).
-    // CHANGE [C14]: returns Vec instead of an iterator.
-    #[verifier::external_body]
-    pub fn deps(&self, h: &ChangeHash) -> (r: Vec<ChangeHash>)
-        requires cg_doc(*self).contains(rank(*h)),
-        ensures vset(r@) == gdeps()(rank(*h)),
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn len(&self) -> (r: usize) { unimplemented!() }
-}
-
 // ---- message flags (copied; the bit constants are literals) -------------------------------------
 // CHANGE [C4]: derive attributes dropped; constants written as literals instead of `1 << n`.
 #[derive(Clone, Copy)]
@@ -272,23 +258,9 @@ pub struct State {
     pub needs_reset: bool,
 }
 
-// ---- document operations (all trusted) -----------------------------------------------------------
+// ---- document operations (trusted) -----------------------------------------------------------
 impl Automerge {
-    // TRUSTED [T6]: heads of the applied changes, as a strictly sorted vector.
-    #[verifier::external_body]
-    pub fn get_heads(&self) -> (r: Vec<ChangeHash>)
-        ensures vset(r@) == M::heads(a_deps(*self), a_doc(*self)), sorted_strict(r@),
-    { unimplemented!() }
-    // TRUSTED [T6]
-    #[verifier::external_body]
-    pub fn has_change(&self, hash: &ChangeHash) -> (r: bool) ensures r == a_doc(*self).contains(rank(*hash)),
-    { unimplemented!() }
-    // TRUSTED [T7]: = model `missing` (the first hash on each path from `start` that is neither applied nor queued,
-    // going through the deps of queued changes). CHANGE [C7]: takes the Option<Vec> directly instead of an iterator.
-    #[verifier::external_body]
-    pub fn missing_deps_from(&self, start: &Option<Vec<ChangeHash>>) -> (r: Vec<ChangeHash>)
-        ensures vset(r@) == M::missing(a_deps(*self), a_n(*self), a_doc(*self), a_queue(*self), abs_opt_set(*start)),
-    { unimplemented!() }
+    // PROVED [T6, T7, T11]: get_heads, has_change, missing_deps_from and filter_changes are in doc.rs.
     // PROVED [T8]: `get_hashes_to_send` is proved in hts.rs (same impl, module with the hash-container axioms).
     // TRUSTED [T9]: the changes for a set of applied hashes
     #[verifier::external_body]
@@ -310,13 +282,6 @@ impl Automerge {
             r is Ok ==> (M::drain_ok(a_deps(*old(self)), a_doc(*old(self)), a_queue(*old(self)).union(bytes_set(data@)), a_doc(*final(self)))
                 && a_queue(*final(self)) == a_queue(*old(self)).union(bytes_set(data@)).difference(a_doc(*final(self)))
                 && a_wf(*final(self))),
-    { unimplemented!() }
-    // TRUSTED [T11]: removes from `changes` the ancestors-or-self of those `heads` that are applied.
-    #[verifier::external_body]
-    pub fn filter_changes(&self, heads: &[ChangeHash], changes: &mut BTreeSet<ChangeHash>) -> (r: Result<(), AutomergeError>)
-        ensures r is Ok,
-            bset(*final(changes)) == bset(*old(changes)).difference(
-                M::closure(a_deps(*self), a_n(*self), vset(heads@).intersect(a_doc(*self)))),
     { unimplemented!() }
 }
 
@@ -513,11 +478,12 @@ pub fn all_in_opt(need: &Vec<ChangeHash>, their: &Option<Vec<ChangeHash>>) -> (r
 impl Automerge {
     // CHANGE [C11]: replaces `v.iter().all(|hash| self.has_change(hash))`
     pub fn has_all(&self, v: &Vec<ChangeHash>) -> (r: bool)
+        requires a_wf(*self),
         ensures r == vset(v@).subset_of(a_doc(*self)),
     {
         let mut i = 0;
         while i < v.len()
-            invariant 0 <= i <= v.len(), forall|j: int| 0 <= j < i ==> a_doc(*self).contains(rank(v@[j])),
+            invariant a_wf(*self), 0 <= i <= v.len(), forall|j: int| 0 <= j < i ==> a_doc(*self).contains(rank(v@[j])),
             decreases v.len() - i,
         {
             if !self.has_change(&v[i]) {
@@ -536,13 +502,14 @@ impl Automerge {
     // CHANGE [C12]: replaces `heads.iter().filter(|head| self.has_change(head)).collect::<Vec<_>>()`
     // The length test `known_heads.len() == message_heads.len()` then means "all heads are known".
     pub fn known_heads(&self, heads: &Vec<ChangeHash>) -> (r: Vec<ChangeHash>)
+        requires a_wf(*self),
         ensures vset(r@) == vset(heads@).intersect(a_doc(*self)),
             (r@.len() == heads@.len()) == vset(heads@).subset_of(a_doc(*self)),
     {
         let mut r: Vec<ChangeHash> = Vec::new();
         let mut i = 0;
         while i < heads.len()
-            invariant 0 <= i <= heads.len(),
+            invariant a_wf(*self), 0 <= i <= heads.len(),
                 forall|x: int| vset(r@).contains(x) <==> (exists|j: int| 0 <= j < i && rank(heads@[j]) == x && a_doc(*self).contains(x)),
                 r@.len() <= i,
                 (r@.len() == i) <==> (forall|j: int| 0 <= j < i ==> a_doc(*self).contains(rank(heads@[j]))),
@@ -936,10 +903,11 @@ pub open spec fn gen_post(a: Automerge, s0: State, s1: State, r: Option<Message>
 impl Automerge {
     // CHANGE [C18]: `hashes.iter()` -> `&hashes`.
     fn make_bloom_filter(&self, last_sync: Vec<ChangeHash>) -> (r: Have)
-        requires vset(last_sync@).subset_of(a_doc(*self)), a_small(*self),
+        requires a_wf(*self), vset(last_sync@).subset_of(a_doc(*self)), a_small(*self), a_linear(*self),
         ensures r.last_sync@ == last_sync@, bloom_ok(r.bloom),
             a_doc(*self).difference(M::closure(a_deps(*self), a_n(*self), vset(last_sync@))).subset_of(bloom_set(r.bloom)),
     {
+        proof { reveal(a_fields); }
         let hashes = self.change_graph.get_hashes(&last_sync);
         Have {
             bloom: BloomFilter::from_hashes(&hashes),
@@ -948,7 +916,7 @@ impl Automerge {
     }
 
     pub fn generate_sync_message(&self, sync_state: &mut State) -> (r: Option<Message>)
-        requires a_wf(*self), a_small(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
+        requires a_wf(*self), a_small(*self), a_linear(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
         ensures gen_post(*self, *old(sync_state), *final(sync_state), r),
             // the flag SYNC_RESET is set only when needs_reset and the peer supports it
             (!old(sync_state).needs_reset || !st_sr(*old(sync_state))) ==> out_wf(r),
@@ -958,6 +926,7 @@ impl Automerge {
         let ghost n = a_n(*self);
         let ghost p = abs_peer(*self, s0);
         let ghost fake = fake_of(s0);
+        proof { lemma_a_graph(*self); }
         let our_heads = self.get_heads();
 
         // CHANGE [C19]: `vec![]` needs a type; `missing_deps_from(sync_state.their_heads.iter().flatten().copied())`
