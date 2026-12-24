@@ -9,7 +9,7 @@ use crate::bloom::{BloomFilter, bloom_set, bloom_ok};
 use crate::conform::*;
 use crate::builder::*;
 verus! {
-broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, axiom_hash_key, vstd::seq_lib::group_seq_properties, vstd::seq::group_seq_axioms};
+broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, axiom_hash_key, lemma_obeys_eq, group_wf, vstd::seq_lib::group_seq_properties, vstd::seq::group_seq_axioms};
 
 // ---- spec helpers for the proved get_hashes_to_send
 pub open spec fn ghas(g: &Automerge, x: ChangeHash) -> bool { a_doc(*g).contains(rank(x)) }

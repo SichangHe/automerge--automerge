@@ -18,7 +18,7 @@ use crate::hash::*;
 use crate::conform::*;
 
 verus! {
-broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, group_hlt, axiom_hash_key, lemma_obeys_cmp};
+broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, group_hlt, axiom_hash_key, lemma_obeys_eq, group_wf, lemma_obeys_cmp};
 
 pub type NodeIdx = u32;
 pub const CACHE_STEP: u32 = 16;

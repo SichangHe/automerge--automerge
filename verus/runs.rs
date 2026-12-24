@@ -41,7 +41,7 @@ pub open spec fn gen_rel(c: Cfg, c2: Cfg, who: int, s1: State, r: Option<Message
 pub open spec fn step_gen(c: Cfg, c2: Cfg, who: int) -> bool { exists|s1: State, r: Option<Message>| gen_rel(c, c2, who, s1, r) }
 pub open spec fn recv_core(c: Cfg, c2: Cfg, who: int, keep: bool, msg: Message, a1: Automerge, s1: State) -> bool {
     // a_fits is a hypothesis of receive_sync_message: 32-bit numbering suffices (not checked by the real code)
-    c.net[1 - who].contains(abs_msg(msg)) && a_fits(c.a[who], msg)
+    c.net[1 - who].contains(abs_msg(msg)) && a_fits(c.a[who], msg) && !msg_sr(msg)
     && recv_post(c.a[who], c.s[who], msg, a1, s1, Result::<(), AutomergeError>::Ok(()))
     && c2.a == c.a.update(who, a1) && c2.s == c.s.update(who, s1)
     && c2.net == (if keep { c.net } else { c.net.update(1 - who, c.net[1 - who].remove(abs_msg(msg))) })

@@ -9,7 +9,7 @@ use crate::graph::{ChangeGraph, cg_doc, g_inv, is_head};
 use crate::staging::*;
 
 verus! {
-broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, group_hlt, axiom_hash_key};
+broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, group_hlt, axiom_hash_key, lemma_obeys_eq, group_wf};
 
 // the model's heads are the stored changes nobody depends on
 proof fn lemma_heads(hs: Seq<ChangeHash>, v: Seq<ChangeHash>)
@@ -42,6 +42,7 @@ fn sorted_from(s: &HashSet<ChangeHash>) -> (r: Vec<ChangeHash>)
     ensures sorted_strict(r@), forall|h: ChangeHash| r@.contains(h) <==> s@.contains(h),
 {
     let mut r: Vec<ChangeHash> = Vec::new();
+    proof { lemma_inv_set(s); }
     let m = s.iter();
     let ghost all = m.remaining().unref();
     for h in iter: m

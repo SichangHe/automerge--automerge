@@ -10,7 +10,7 @@ use crate::conform::*;
 use crate::graph::{ChangeGraph, cg_doc, g_inv};
 
 verus! {
-broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, axiom_hash_key};
+broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, axiom_hash_key, lemma_obeys_eq, group_wf};
 
 // CHANGE [Q1]: `incoming_actor_seqs` is dropped, here and in ChangeBatch. The real code only reads it in a debug
 // assertion and in ChangeBatch::push; `seq_taken` scans the changes instead.

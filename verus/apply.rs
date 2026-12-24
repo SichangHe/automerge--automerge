@@ -13,7 +13,7 @@ use crate::graph::*;
 use crate::staging::*;
 
 verus! {
-broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, axiom_hash_key};
+broadcast use {vstd::std_specs::hash::group_hash_axioms, group_hash, axiom_hash_key, lemma_obeys_eq, group_wf};
 
 // =====================================================================================
 // The actor table

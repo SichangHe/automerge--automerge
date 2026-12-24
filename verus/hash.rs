@@ -9,6 +9,7 @@ use vstd::prelude::*;
 use vstd::arithmetic::power::*;
 use vstd::std_specs::cmp::{OrdSpec, OrdSpecImpl, PartialOrdSpec, PartialOrdSpecImpl, PartialEqSpec, PartialEqSpecImpl};
 use core::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::model as M;
 
 verus! {
@@ -247,9 +248,35 @@ pub fn hash_eq(a: &ChangeHash, b: &ChangeHash) -> (r: bool) ensures r == (*a == 
     assert(a.0 =~= b.0);
     true
 }
+// `==` on ChangeHash is equality of the values (vstd's laws ask for this fact by name).
+pub broadcast proof fn lemma_obeys_eq()
+    ensures #[trigger] vstd::laws_eq::obeys_concrete_eq::<ChangeHash>(),
+{
+    reveal(vstd::laws_eq::obeys_eq_spec_properties);
+    reveal(vstd::laws_eq::obeys_concrete_eq);
+}
 // TRUSTED [K2]: the derived Hash/Eq of ChangeHash behave as a map key (same assumption vstd makes for u64 etc.).
 #[verifier::external_body]
 pub broadcast proof fn axiom_hash_key() ensures #[trigger] vstd::std_specs::hash::obeys_key_model::<ChangeHash>() { }
+// TRUSTED [K3]: a HashSet, HashMap or BTreeSet whose keys have a lawful Hash, Eq and Ord is always in good order inside (vstd's
+// `wf`). Up to Verus 0.2026.11.13 vstd itself assumed this in its descriptions of insert, remove, get and contains; newer
+// versions ask for it.
+#[verifier::external_body]
+proof fn axiom_wf_set<K>(m: &HashSet<K>) requires vstd::std_specs::hash::obeys_key_model::<K>() ensures vstd::std_specs::hash::hash_set_wf(m) { }
+#[verifier::external_body]
+proof fn axiom_wf_map<K, V>(m: &HashMap<K, V>) requires vstd::std_specs::hash::obeys_key_model::<K>() ensures vstd::std_specs::hash::hash_map_wf(m) { }
+#[verifier::external_body]
+proof fn axiom_wf_bset<K: Ord>(m: &BTreeSet<K>) requires vstd::laws_cmp::obeys_cmp::<K>() ensures vstd::std_specs::btree::btree_set_wf(m) { }
+pub broadcast proof fn lemma_inv_set<K: Eq + std::hash::Hash>(m: &HashSet<K>)
+    requires vstd::std_specs::hash::obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
+    ensures #[trigger] vstd::std_specs::hash::hash_set_inv(m) { reveal(vstd::laws_eq::obeys_concrete_eq); axiom_wf_set(m); }
+pub broadcast proof fn lemma_inv_map<K: Eq + std::hash::Hash, V>(m: &HashMap<K, V>)
+    requires vstd::std_specs::hash::obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
+    ensures #[trigger] vstd::std_specs::hash::hash_map_inv(m) { reveal(vstd::laws_eq::obeys_concrete_eq); axiom_wf_map(m); }
+pub broadcast proof fn lemma_inv_bset<K: Ord>(m: &BTreeSet<K>)
+    requires vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+    ensures #[trigger] vstd::std_specs::btree::btree_set_inv(m) { axiom_wf_bset(m); }
+pub broadcast group group_wf { lemma_inv_set, lemma_inv_map, lemma_inv_bset }
 } // verus!
 
 impl std::hash::Hash for ChangeHash {

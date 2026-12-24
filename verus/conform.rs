@@ -19,7 +19,7 @@ use crate::staging::{StagedChanges, seqs_new, staged_ok};
 use crate::apply::{ActorTable, act_ok, used};
 
 verus! {
-broadcast use {group_hash, group_hlt, lemma_obeys_cmp};
+broadcast use {group_hash, group_hlt, lemma_obeys_cmp, group_wf};
 
 // =====================================================================================
 // Part A: trusted interface
@@ -651,7 +651,7 @@ impl State {
         self.peer_read_only
     }
     // CHANGE [C16]: `self.their_heads == Some(vec![])` kept; vec![] is `Vec::new()`.
-    pub(crate) fn send_doc(&self) -> (r: bool) ensures r ==> st_v2(*self),
+    pub(crate) fn send_doc(&self) -> (r: bool) ensures r ==> st_v2(*self) && self.their_heads is Some && self.their_heads->Some_0@.len() == 0,
     {
         let empty = match &self.their_heads { Some(h) => h.len() == 0, None => false };
         empty && self.supports_v2_messages()
@@ -757,16 +757,25 @@ pub open spec fn st_wf(s: State, a: Automerge) -> bool {
     && vset(s.shared_heads@).subset_of(a_doc(a))
     && (match s.their_have { Some(h) => h@.len() <= 1 && haves_ok(h@), None => true })
 }
-// Messages the model can describe: heads sorted, at most one have, change hashes below n; flags (if present) do not
-// carry SYNC_RESET or READ_ONLY (these two are not modelled).
-pub open spec fn msg_wf(m: Message, a: Automerge) -> bool {
+// Messages that receive_sync_message is proved for: heads sorted, at most one have, change hashes below n; the flags (if present) do
+// not carry READ_ONLY (not modelled).
+pub open spec fn msg_acc(m: Message, a: Automerge) -> bool {
     sorted_strict(m.heads@) && m.have@.len() <= 1 && haves_ok(m.have@) && msg_chunks_ok(m) && M::bounded(chunk_set(m.changes), a_n(a)) && chained(chunk_set(m.changes))
-    && (match m.flags { Some(f) => f.0 & 1 == 0 && f.0 & 2 == 0, None => true })
+    && (match m.flags { Some(f) => f.0 & 2 == 0, None => true })
 }
+// the message carries the flag SYNC_RESET: the receiver first forgets which changes it sent
+pub open spec fn msg_sr(m: Message) -> bool { match m.flags { Some(f) => f.0 & 1 != 0, None => false } }
+pub open spec fn seen(p: M::Peer, m: Message) -> M::Peer { if msg_sr(m) { M::Peer { sent_hashes: ISet::empty(), ..p } } else { p } }
+// The messages of the two-peer model (model.rs): also without SYNC_RESET.
+pub open spec fn msg_wf(m: Message, a: Automerge) -> bool { msg_acc(m, a) && !msg_sr(m) }
 // What a generated message must satisfy so that the peer may call receive_sync_message on it (see msg_wf): the
 // heads are sorted and the flags carry neither SYNC_RESET nor READ_ONLY. (bounded changes and <= 1 have follow from gen_post.)
 pub open spec fn out_wf(r: Option<Message>) -> bool {
     match r { None => true, Some(m) => sorted_strict(m.heads@) && haves_ok(m.have@) && msg_chunks_ok(m) && (match m.flags { Some(f) => f.0 & 1 == 0 && f.0 & 2 == 0, None => true }) }
+}
+// What every generated message satisfies, also one with SYNC_RESET
+pub open spec fn out_acc(r: Option<Message>) -> bool {
+    match r { None => true, Some(m) => sorted_strict(m.heads@) && haves_ok(m.have@) && msg_chunks_ok(m) && (match m.flags { Some(f) => f.0 & 2 == 0, None => true }) }
 }
 // Fragment of generate_sync_message that the model describes: no read-only mode (either side). Peer capabilities
 // (MessageV2, SyncReset) are unrestricted: whole-document sends are the model's GenDoc step.
@@ -873,7 +882,7 @@ pub open spec fn doc_kept(a0: Automerge, a1: Automerge) -> bool { a_wf(a1) && a_
 // rejected (nothing is proved about the document then).
 pub open spec fn recv_post(a0: Automerge, s0: State, msg: Message, a1: Automerge, s1: State, r: Result<(), AutomergeError>) -> bool {
     let d = a_deps(a0); let n = a_n(a0);
-    let p = abs_peer(a0, s0); let m = abs_msg(msg); let s2 = a_doc(a1);
+    let p = seen(abs_peer(a0, s0), msg); let m = abs_msg(msg); let s2 = a_doc(a1);
     match r {
         Ok(_) => {
             a_wf(a1) && st_wf(s1, a1) && a_deps(a1) == d && a_n(a1) == n
@@ -883,7 +892,7 @@ pub open spec fn recv_post(a0: Automerge, s0: State, msg: Message, a1: Automerge
             && abs_peer(a1, s1) == M::recv(d, n, p, m, s2)
             && s1.read_only == s0.read_only && (!s0.peer_read_only ==> !s1.peer_read_only)
         }
-        Err(e) => abs_state(s1) == M::Peer { in_flight: false, ..abs_state(s0) }
+        Err(e) => abs_state(s1) == M::Peer { in_flight: false, ..seen(abs_state(s0), msg) }
             && s1.read_only == s0.read_only && (!s0.peer_read_only ==> !s1.peer_read_only)
             && (!(e is PatchLogMismatch) ==> st_wf(s1, a1) && doc_kept(a0, a1)),
     }
@@ -892,8 +901,10 @@ pub open spec fn recv_post(a0: Automerge, s0: State, msg: Message, a1: Automerge
 // What a message carries (`pay`) and what the sender notes as sent (`send`): the same send_set, or, when the whole
 // document is sent, the document and its queue (`pay`), of which only the document is noted.
 pub open spec fn send_ok(a: Automerge, p: M::Peer, send: ISet<int>, pay: ISet<int>) -> bool {
-    (send == M::send_set(a_deps(a), a_n(a), p) && pay == send) || (send == a_doc(a) && pay == a_doc(a).union(a_queue(a)))
+    (send == M::send_set(a_deps(a), a_n(a), p) && pay == send) || (may_send_all(a, p) && send == a_doc(a) && pay == a_doc(a).union(a_queue(a)))
 }
+// The whole document is sent only if the peer said that it has nothing, or if some change is to be sent.
+pub open spec fn may_send_all(a: Automerge, p: M::Peer) -> bool { p.their_heads == Some(ISet::<int>::empty()) || M::send_set(a_deps(a), a_n(a), p) != ISet::<int>::empty() }
 // The contract of generate_sync_message: the step is the model's Gen or GenDoc (see send_ok); `fake` = peer not known to support SYNC_RESET.
 pub open spec fn gen_post(a: Automerge, s0: State, s1: State, r: Option<Message>) -> bool {
     st_wf(s1, a) && s1.read_only == s0.read_only && s1.peer_read_only == s0.peer_read_only
@@ -928,6 +939,7 @@ impl Automerge {
         ensures gen_post(*self, *old(sync_state), *final(sync_state), r),
             // the flag SYNC_RESET is set only when needs_reset and the peer supports it
             (!old(sync_state).needs_reset || !st_sr(*old(sync_state))) ==> out_wf(r),
+            out_acc(r),
     {
         let ghost s0 = *sync_state;
         let ghost d = a_deps(*self);
@@ -995,7 +1007,7 @@ impl Automerge {
         } else if let Some((their_have, their_need)) = sync_state.their() {
             if sync_state.send_doc() {
                 let hashes = self.change_graph.get_hashes(&Vec::new());
-                proof { lemma_reach_empty(d, n as nat); assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty()); assert(vset(hashes@) =~= a_doc(*self)); }
+                proof { lemma_reach_empty(d, n as nat); assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty()); assert(vset(hashes@) =~= a_doc(*self)); assert(vset(sync_state.their_heads->Some_0@) =~= ISet::<int>::empty()); assert(may_send_all(*self, p)); }
                 MessageBuilder::new_v2(self.save(), hashes)
             } else {
                 let all_hashes = self
@@ -1004,6 +1016,7 @@ impl Automerge {
                 proof { lemma_hts_subset(d, n, a_doc(*self), abs_haves(their_have@), vset(their_need@)); }
                 // CHANGE [C13]: filter/collect replaced by `filter_unsent`.
                 let hashes: Vec<_> = filter_unsent(all_hashes, &sync_state.sent_hashes);
+                proof { assert(vset(hashes@) == M::send_set(d, n, p)); if hashes@.len() > 0 { assert(vset(hashes@).contains(rank(hashes@[0]))); assert(may_send_all(*self, p)); } }
                 if hashes.len() > self.change_graph.len() / 3 && sync_state.supports_v2_messages() {
                     let all_hashes = self.change_graph.get_hashes(&Vec::new());
                     proof { lemma_reach_empty(d, n as nat); assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty()); assert(vset(all_hashes@) =~= a_doc(*self)); }
@@ -1021,7 +1034,7 @@ impl Automerge {
         let ghost send = vset(mb_hashes(message_builder));
         let ghost pay = mb_cset(message_builder);
         proof { lemma_reach_empty(d, n as nat); }
-        assert((send == M::send_set(d, n, p) && pay == send) || (send == a_doc(*self) && pay == a_doc(*self).union(a_queue(*self))));
+        assert((send == M::send_set(d, n, p) && pay == send) || (may_send_all(*self, p) && send == a_doc(*self) && pay == a_doc(*self).union(a_queue(*self))));
         assert(send_ok(*self, p, send, pay));
         // chunks without a change only come from saving a document without changes, and then `our_heads` is empty
         assert(chunks_ok(ChunkList(message_builder.changes)) || our_heads@.len() == 0) by {
@@ -1106,6 +1119,9 @@ impl Automerge {
         assert(abs_msg(sync_message) =~= M::gen_s(d, n, p, bloom, fake, send, pay).1->Some_0);
         assert(sorted_strict(sync_message.heads@));
         assert((!s0.needs_reset || !st_sr(s0)) ==> out_wf(Some(sync_message)));
+        assert(((4u8 | 1u8) & 2u8) == 0u8) by (bit_vector);
+        assert(flags.0 == 4u8 || flags.0 == (4u8 | 1u8));
+        assert(out_acc(Some(sync_message)));
         Some(sync_message)
     }
 
@@ -1121,7 +1137,7 @@ impl Automerge {
         sync_state: &mut State,
         message: Message,
     ) -> (r: Result<(), AutomergeError>)
-        requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
+        requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_acc(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
         ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
     {
         let mut patch_log = PatchLog::inactive();
@@ -1134,7 +1150,7 @@ impl Automerge {
         message: Message,
         patch_log: &mut PatchLog,
     ) -> (r: Result<(), AutomergeError>)
-        requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
+        requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_acc(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
         ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
     {
         let ghost a0 = *self;
@@ -1166,7 +1182,10 @@ impl Automerge {
             }
             sync_state.peer_read_only = flags.contains(MessageFlags::READ_ONLY);
         }
-        proof { assert(abs_state(*sync_state) == M::Peer { in_flight: false, ..abs_state(s0) }); }
+        proof {
+            assert(msg_sr(msg0) ==> bset(sync_state.sent_hashes) =~= ISet::<int>::empty());
+            assert(abs_state(*sync_state) == M::Peer { in_flight: false, ..seen(abs_state(s0), msg0) });
+        }
 
         let changes_is_empty = message_changes.is_empty();
         if !changes_is_empty && !sync_state.read_only {
@@ -1216,7 +1235,7 @@ impl Automerge {
         sync_state.their_need = Some(message_need);
 
         proof {
-            let p = abs_peer(a0, s0);
+            let p = seen(abs_peer(a0, s0), msg0);
             let m = abs_msg(msg0);
             let s2 = a_doc(*self);
             // chunks without any change: the document is unchanged, and by msg_chunks_ok the peer's heads are empty
