@@ -354,19 +354,55 @@ proof fn lemma_acts_done(hs: Seq<ChangeHash>, cs: Seq<Change>, o: Seq<usize>, g:
     requires acts(cs, o, o.len() as int, g, t), heads_ok(deps, hs), g.hashes@ == hs, ensures upto(hs, cs, o, 0, g, t, deps),
 { reveal(acts); reveal(upto); assert(hs + ohash(cs, o.take(0)) =~= hs); }
 
-// TRUSTED [X1], with no specification: whether the patch log accepts the document or a new event (PatchLog::validate,
-// transition_to, BatchApply::walk_and_record). Any answer is allowed for. Trusted only: it does not panic.
+// TRUSTED [X1]: whether the patch log accepts the document or a new event (PatchLog::validate, transition_to,
+// BatchApply::walk_and_record). Trusted: it does not panic, and a log that was made by `PatchLog::inactive()` and used with
+// one document only is never refused. The original refuses a log only if it lists an actor that the document does not have:
+// a new log lists none, and it then takes over the list of the document. About other logs any answer is allowed for.
 #[verifier::external_body]
-fn log_accepts(_log: &mut PatchLog) -> bool { unimplemented!() }
-// TRUSTED [X2], with no specification: whether the change breaks a rule about authors.
+fn log_accepts(log: &mut PatchLog) -> (r: bool) ensures old(log).own ==> r && final(log).own, { unimplemented!() }
+// A name for the changes that the author rules can forbid in this document: an author where the actor already has one, or in
+// a change that is not the actor's first. Nothing else is known about it.
+pub uninterp spec fn author_bad(doc: Automerge, change: Change) -> bool;
+// TRUSTED [X2]: whether the change breaks a rule about authors; true only for changes that `author_bad` names.
 #[verifier::external_body]
-fn author_error(_doc: &Automerge, _change: &Change) -> bool { unimplemented!() }
+fn author_error(doc: &Automerge, change: &Change) -> (r: bool) ensures r ==> author_bad(*doc, *change), { unimplemented!() }
+// A name for the bytes that `load_with_options` refuses. Nothing else is known about it.
+pub uninterp spec fn load_bad(data: Seq<u8>) -> bool;
+
+proof fn lemma_clash(u: ISet<int>, x: ChangeHash, y: ChangeHash)
+    requires x != y, u.contains(rank(x)), u.contains(rank(y)), same_seq(x, y), ensures clash(u), { reveal(clash); }
+// more changes, more reasons
+proof fn lemma_bad_more(a: Automerge, l: ISet<int>, b: ISet<int>) requires bad_changes(a, l), l.subset_of(b), ensures bad_changes(a, b), {
+    let s = a_doc(a).union(a_queue(a));
+    if clash(s.union(l)) {
+        reveal(clash);
+        let (x, y) = choose|x: ChangeHash, y: ChangeHash| x != y && #[trigger] s.union(l).contains(rank(x)) && #[trigger] s.union(l).contains(rank(y)) && same_seq(x, y);
+        assert(s.union(b).contains(rank(x)) && s.union(b).contains(rank(y)));
+    } else {
+        reveal(bad_author);
+        let c = choose|c: Change| #[trigger] author_bad(a, c) && l.contains(rank(chash(c)));
+        assert(b.contains(rank(chash(c))));
+    }
+}
+// a queued or new change with the actor and number of the new change `c`
+proof fn lemma_taken(v: Seq<Change>, u: ISet<int>, c: Change)
+    requires has_seq(v, chash(c)), !has_hash(v, chash(c)), chgs_set(v).subset_of(u), u.contains(rank(chash(c))), ensures clash(u),
+{
+    let i = choose|i: int| 0 <= i < v.len() && same_seq(chash(#[trigger] v[i]), chash(c));
+    assert(chash(v[i]) != chash(c)); assert(chgs_set(v).contains(rank(chash(v[i]))));
+    lemma_clash(u, chash(v[i]), chash(c));
+}
+
+// one of the changes `hs` is number s of this actor
+pub open spec fn has_num(hs: Seq<ChangeHash>, actor: Seq<u8>, s: int) -> bool { exists|j: int| 0 <= j < hs.len() && hactor(#[trigger] hs[j]) == actor && hseq(hs[j]) == s }
 
 impl Automerge {
     fn seq_for_actor(&self, actor: &ActorId) -> (r: u64)
         requires a_fields(*self),
         // no stored change of this actor has a larger number
         ensures forall|j: int| 0 <= j < self.change_graph.hashes@.len() && hactor(#[trigger] self.change_graph.hashes@[j]) == actor.0@ ==> hseq(self.change_graph.hashes@[j]) <= r,
+            // and every number up to r belongs to one
+            forall|s: int| 1 <= s <= r ==> #[trigger] has_num(self.change_graph.hashes@, actor.0@, s),
     {
         proof { reveal(a_fields); }
         // CHANGE [P4]: map/unwrap_or -> match.
@@ -378,6 +414,11 @@ impl Automerge {
             assert forall|j: int| 0 <= j < g.hashes@.len() && hactor(#[trigger] g.hashes@[j]) == actor.0@ implies hseq(g.hashes@[j]) <= r by {
                 let a = g.actors@[j] as int; assert(t[a].0@ == actor.0@); assert(g.seq@[j] == hseq(g.hashes@[j])); assert(g.seq@[j] <= g.seq_index@[a]@.len());
             }
+            assert forall|s: int| 1 <= s <= r implies #[trigger] has_num(g.hashes@, actor.0@, s) by {
+                let a = choose|a: int| 0 <= a < t.len() && (#[trigger] t[a]).0@ == actor.0@ && r == g.seq_index@[a]@.len();
+                let j = g.seq_index@[a]@[s - 1] as int;
+                assert(g.actors@[j] == a && g.seq@[j] == s); assert(hseq(g.hashes@[j]) == s); assert(hactor(g.hashes@[j]) == actor.0@);
+            }
         }
         r
     }
@@ -385,6 +426,7 @@ impl Automerge {
     pub(crate) fn has_actor_seq(&self, change: &Change) -> (r: bool)
         requires a_fields(*self), change_ok(*change),
         ensures !r ==> forall|j: int| 0 <= j < self.change_graph.hashes@.len() ==> !same_seq(chash(*change), #[trigger] self.change_graph.hashes@[j]),
+            r && hseq(chash(*change)) >= 1 ==> has_num(self.change_graph.hashes@, hactor(chash(*change)), hseq(chash(*change)) as int),
     {
         self.seq_for_actor(change.actor_id()) >= change.seq()
     }
@@ -394,7 +436,7 @@ impl Automerge {
         ensures match r {
             Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(chgs_set(changes@)), a_doc(*final(self)))
                 && a_queue(*final(self)) == a_queue(*old(self)).union(chgs_set(changes@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
-            Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
+            Err(e) => (!(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self))) && (e is PatchLogMismatch ==> !old(patch_log).own) && (!old(patch_log).own || bad_changes(*old(self), chgs_set(changes@))),
         },
     {
         self.apply_changes_batch_log_patches(changes, patch_log)
@@ -410,7 +452,7 @@ impl Automerge {
         ensures match r {
             Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(chgs_set(changes@)), a_doc(*final(self)))
                 && a_queue(*final(self)) == a_queue(*old(self)).union(chgs_set(changes@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
-            Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
+            Err(e) => (!(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self))) && (e is PatchLogMismatch ==> !old(log).own) && (!old(log).own || bad_changes(*old(self), chgs_set(changes@))),
         },
     {
         let ghost a0 = *self; let ghost input = changes@; let ghost cs = self.staged.changes@; let ghost hs = self.change_graph.hashes@;
@@ -420,6 +462,7 @@ impl Automerge {
         // apply_ready preserves compatibility for later patch-log migrations.
         // CHANGE [P1]: `log_accepts` stands for the patch-log calls that can fail.
         if !log_accepts(log) { return Err(AutomergeError::PatchLogMismatch); }
+        let ghost own = log.own; let ghost all = a_doc(a0).union(a_queue(a0)).union(chgs_set(input));
         proof { reveal(a_fields); }
 
         // CHANGE [Q1]: the map from actors to their queued numbers is replaced by `seq_taken`.
@@ -443,8 +486,9 @@ impl Automerge {
         let mut incoming = ChangeBatch::new();
         // CHANGE [Q3]: `for change in changes` -> the changes are taken from the front one by one.
         let mut changes = changes; let ghost mut n: int = 0;
+        #[verifier::loop_isolation(false)]
         while changes.len() > 0
-            invariant 0 <= n <= input.len(), changes@ == input.skip(n), chgs_ok(input), *self == a0, a0 == *old(self), a_wf(a0), a_fields(a0), g_inv(a0.change_graph), staged_ok(a0.staged), cs == a0.staged.changes@, hs == a0.change_graph.hashes@, batch_ok(incoming),
+            invariant 0 <= n <= input.len(), changes@ == input.skip(n), chgs_ok(input), chained(chgs_set(input)), all == a_doc(a0).union(a_queue(a0)).union(chgs_set(input)), *self == a0, a0 == *old(self), a_wf(a0), a_fields(a0), g_inv(a0.change_graph), staged_ok(a0.staged), cs == a0.staged.changes@, hs == a0.change_graph.hashes@, batch_ok(incoming),
                 forall|h: ChangeHash| #[trigger] seen@.contains(h) <==> has_hash(cs, h) || has_hash(incoming.changes@, h),
                 forall|h: ChangeHash| #[trigger] has_hash(incoming.changes@, h) ==> has_hash(input, h) && !hs.contains(h),
                 forall|k: int| 0 <= k < n ==> hs.contains(chash(#[trigger] input[k])) || seen@.contains(chash(input[k])),
@@ -460,7 +504,15 @@ impl Automerge {
                 proof { n = n + 1; }
                 continue;
             }
+            proof {
+                assert(!hs.contains(hash) && !has_hash(cs, hash) && !has_hash(in0, hash)); lemma_chgs_has(input, hash); assert(all.contains(rank(hash)));
+                assert(chain_ok(hash)) by { reveal(chained); }
+            }
             if self.has_actor_seq(&change) {
+                proof {
+                    let j = choose|j: int| 0 <= j < hs.len() && hactor(#[trigger] hs[j]) == hactor(hash) && hseq(hs[j]) == hseq(hash);
+                    assert(hs.contains(hs[j])); assert(a_doc(a0).contains(rank(hs[j]))); lemma_clash(all, hs[j], hash);
+                }
                 self.staged
                     .remove_actor_branch_from(change.actor_id(), change.seq().saturating_add(1));
                 proof { lemma_fewer(a0, *self); }
@@ -469,12 +521,18 @@ impl Automerge {
             }
             // CHANGE [Q1].
             if seq_taken(&self.staged.changes, &change) || seq_taken(&incoming.changes, &change) {
-                proof { lemma_kept(a0); }
+                proof {
+                    lemma_kept(a0);
+                    if has_seq(cs, hash) { lemma_taken(cs, all, change); } else {
+                        assert forall|x: int| chgs_set(in0).contains(x) implies all.contains(x) by { let i = choose|i: int| 0 <= i < in0.len() && rank(chash(#[trigger] in0[i])) == x; assert(has_hash(in0, chash(in0[i]))); lemma_chgs_has(input, chash(in0[i])); }
+                        lemma_taken(in0, all, change);
+                    }
+                }
                 return Err(AutomergeError::DuplicateSeqNumber);
             }
             // CHANGE [P1]: the two author checks.
             if author_error(&*self, &change) {
-                proof { lemma_kept(a0); }
+                proof { lemma_kept(a0); assert(author_bad(a0, change)); assert(bad_author(a0, chgs_set(input))) by { reveal(bad_author); } }
                 return Err(AutomergeError::Author);
             }
 
@@ -506,7 +564,7 @@ impl Automerge {
         requires loose(*old(self)),
         ensures match r {
             Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)), a_doc(*final(self))) && a_queue(*final(self)) == a_queue(*old(self)).difference(a_doc(*final(self))) && a_wf(*final(self)),
-            Err(e) => e is PatchLogMismatch,
+            Err(e) => e is PatchLogMismatch && !old(log).own,
         },
     {
         let ghost a0 = *self; let ghost cs = self.staged.changes@; let ghost hs = self.change_graph.hashes@;
@@ -663,13 +721,14 @@ impl Automerge {
         self.change_graph.is_empty() && self.staged.is_empty()
     }
     // TRUSTED [X4], NOT COVERED: the first branch of load_incremental_log_patches. An empty document (nothing applied, nothing
-    // queued) is replaced by the document that `load_with_options` builds from `data`. On an error nothing has changed.
+    // queued) is replaced by the document that `load_with_options` builds from `data`. On an error nothing has changed, and
+    // either `load_with_options` refused `data` (load_bad) or the document refused the patch log ([X1]).
     #[verifier::external_body]
     fn load_into_empty(&mut self, data: &[u8], patch_log: &mut PatchLog) -> (r: Result<usize, AutomergeError>)
         requires a_wf(*old(self)), a_doc(*old(self)) == ISet::<int>::empty(), a_queue(*old(self)) == ISet::<int>::empty(), whole(data@), chained(bytes_set(data@)), cap(bytes_set(data@)),
         ensures match r {
             Ok(_) => M::drain_ok(gdeps(), ISet::<int>::empty(), bytes_set(data@), a_doc(*final(self))) && a_queue(*final(self)) == bytes_set(data@).difference(a_doc(*final(self))) && a_wf(*final(self)),
-            Err(e) => *final(self) == *old(self),
+            Err(e) => *final(self) == *old(self) && (e is PatchLogMismatch ==> !old(patch_log).own) && (!old(patch_log).own || load_bad(data@)),
         },
     { unimplemented!() }
 
@@ -683,7 +742,7 @@ impl Automerge {
             // the applied changes are the largest set that the queue and the new changes allow, the rest is queued
             Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(bytes_set(data@)), a_doc(*final(self)))
                 && a_queue(*final(self)) == a_queue(*old(self)).union(bytes_set(data@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
-            Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
+            Err(e) => (!(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self))) && (e is PatchLogMismatch ==> !old(patch_log).own) && (!old(patch_log).own || may_refuse(*old(self), bytes_set(data@))),
         },
     {
         let ghost a0 = *self; let ghost b = bytes_set(data@);
@@ -691,7 +750,9 @@ impl Automerge {
         if self.is_empty() {
             // CHANGE [P8]: this branch is `load_into_empty`.
             proof { assert(a_doc(a0).union(a_queue(a0)).union(b) =~= b); assert(a_queue(a0).union(b) =~= b); }
-            return self.load_into_empty(data, patch_log);
+            let r = self.load_into_empty(data, patch_log);
+            proof { if load_bad(data@) { reveal(bad_load); } }
+            return r;
         }
         // CHANGE [P1]: the text encoding and the mark-order check are not passed.
         let changes = match load_changes(
@@ -711,7 +772,7 @@ impl Automerge {
             lemma_cap_sub(a_doc(a0).union(a_queue(a0)).union(l), u);
         }
         // CHANGE [P4]: `?` -> match. CHANGE [P1]: the count of new operations is not computed.
-        match self.apply_changes_log_patches(changes, patch_log) { Ok(_) => {}, Err(e) => return Err(e) }
+        match self.apply_changes_log_patches(changes, patch_log) { Ok(_) => {}, Err(e) => { proof { if bad_changes(a0, l) { lemma_bad_more(a0, l, b); } } return Err(e); } }
         proof {
             let q = a_queue(a0); let s = a_doc(a0); let s2 = a_doc(*self);
             assert(q.union(l).difference(s2) =~= q.union(b).difference(s2));

@@ -15,8 +15,8 @@ use vstd::std_specs::cmp::PartialEqSpec;
 use crate::bloom::{BloomFilter, bloom_set, bloom_ok};
 use crate::builder::*;
 use crate::graph::{ChangeGraph, cap, cg_doc, cg_size, g_inv, is_head, lemma_linear};
-use crate::staging::{StagedChanges, seqs_new, staged_ok};
-use crate::apply::{ActorTable, act_ok, used};
+use crate::staging::{StagedChanges, same_seq, seqs_new, staged_ok};
+use crate::apply::{ActorTable, act_ok, author_bad, load_bad, used};
 
 verus! {
 broadcast use {group_hash, group_hlt, lemma_obeys_cmp, group_wf};
@@ -43,10 +43,11 @@ pub open spec fn chgs_set(v: Seq<Change>) -> ISet<int> { ISet::new(|x: int| exis
 
 // ChunkList and MessageBuilder are copied and proved in builder.rs; `Change` is in hash.rs.
 
-// CHANGE [Q7]: the patch log and the errors carry no data here.
-pub struct PatchLog { pub _p: () }
+// CHANGE [Q7]: the patch log and the errors carry no data here. `own`: the log was made by `inactive()` and has been used
+// with one document only. The real document never refuses such a log (TRUSTED [X1], apply.rs).
+pub struct PatchLog { pub own: bool }
 impl PatchLog {
-    pub fn inactive() -> (r: PatchLog) { PatchLog { _p: () } }
+    pub fn inactive() -> (r: PatchLog) ensures r.own, { PatchLog { own: true } }
 }
 #[derive(Debug)]
 pub enum AutomergeError { DuplicateSeqNumber, Author, PatchLogMismatch, Load }
@@ -672,6 +673,7 @@ impl State {
         ensures
             abs_state(*final(self)) == M::tmo(abs_state(*old(self))),
             final(self).read_only == old(self).read_only, final(self).peer_read_only == old(self).peer_read_only,
+            final(self).their_capabilities == old(self).their_capabilities,
             forall|a: Automerge| st_wf(*final(self), a) == st_wf(*old(self), a),
     {
         self.sent_hashes.clear();
@@ -898,6 +900,23 @@ pub open spec fn recv_post(a0: Automerge, s0: State, msg: Message, a1: Automerge
     }
 }
 
+// WHY a message may be refused. `new` are the changes that come in. A receive that fails has one of these reasons:
+// - two different changes, applied, waiting or new, have the same actor and the same number;
+// - a new change breaks a rule about authors (author_bad, apply.rs);
+// - the document is empty and the reader of whole documents refuses the bytes (load_bad, apply.rs).
+#[verifier::opaque]
+pub open spec fn clash(u: ISet<int>) -> bool {
+    exists|x: ChangeHash, y: ChangeHash| x != y && #[trigger] u.contains(rank(x)) && #[trigger] u.contains(rank(y)) && same_seq(x, y)
+}
+#[verifier::opaque]
+pub open spec fn bad_author(a: Automerge, new: ISet<int>) -> bool { exists|c: Change| #[trigger] author_bad(a, c) && new.contains(rank(chash(c))) }
+pub open spec fn bad_changes(a: Automerge, new: ISet<int>) -> bool { clash(a_doc(a).union(a_queue(a)).union(new)) || bad_author(a, new) }
+#[verifier::opaque]
+pub open spec fn bad_load(a: Automerge, new: ISet<int>) -> bool {
+    a_doc(a) == ISet::<int>::empty() && a_queue(a) == ISet::<int>::empty() && exists|data: Seq<u8>| #[trigger] load_bad(data) && bytes_set(data) == new
+}
+pub open spec fn may_refuse(a: Automerge, new: ISet<int>) -> bool { bad_changes(a, new) || bad_load(a, new) }
+
 // What a message carries (`pay`) and what the sender notes as sent (`send`): the same send_set, or, when the whole
 // document is sent, the document and its queue (`pay`), of which only the document is noted.
 pub open spec fn send_ok(a: Automerge, p: M::Peer, send: ISet<int>, pay: ISet<int>) -> bool {
@@ -915,6 +934,11 @@ pub open spec fn gen_post(a: Automerge, s0: State, s1: State, r: Option<Message>
         &&& gen_msg_ok(abs_peer(a, s0), r, M::gen_s(a_deps(a), a_n(a), abs_peer(a, s0), bloom, fake_of(s0), send, pay).1)
     }
 }
+
+// `did_gen`, `did_recv`: this step was made by a call of generate_sync_message or receive_sync_message. Only those two
+// functions can show it, because the bodies are hidden from every other module; so samod's code must really call them.
+pub closed spec fn did_gen(a: Automerge, s0: State, s1: State, r: Option<Message>) -> bool { true }
+pub closed spec fn did_recv(a0: Automerge, s0: State, m: Message, a1: Automerge, s1: State, r: Result<(), AutomergeError>) -> bool { true }
 
 // =====================================================================================
 // generate_sync_message and helpers (copied)
@@ -936,7 +960,9 @@ impl Automerge {
 
     pub fn generate_sync_message(&self, sync_state: &mut State) -> (r: Option<Message>)
         requires a_wf(*self), a_small(*self), a_readable(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
-        ensures gen_post(*self, *old(sync_state), *final(sync_state), r),
+        ensures gen_post(*self, *old(sync_state), *final(sync_state), r), did_gen(*self, *old(sync_state), *final(sync_state), r),
+            // the note "forget what you sent me" goes out when needs_reset is cleared for a peer that knows it
+            (old(sync_state).needs_reset && !final(sync_state).needs_reset && st_sr(*old(sync_state))) ==> r is Some && msg_sr(r->Some_0),
             // the flag SYNC_RESET is set only when needs_reset and the peer supports it
             (!old(sync_state).needs_reset || !st_sr(*old(sync_state))) ==> out_wf(r),
             out_acc(r),
@@ -1122,6 +1148,7 @@ impl Automerge {
         assert(((4u8 | 1u8) & 2u8) == 0u8) by (bit_vector);
         assert(flags.0 == 4u8 || flags.0 == (4u8 | 1u8));
         assert(out_acc(Some(sync_message)));
+        assert((5u8 & 1u8) != 0u8 && (4u8 | 1u8) == 5u8) by (bit_vector);
         Some(sync_message)
     }
 
@@ -1139,6 +1166,8 @@ impl Automerge {
     ) -> (r: Result<(), AutomergeError>)
         requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_acc(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
         ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
+            !(r is Err && r->Err_0 is PatchLogMismatch), r is Err ==> may_refuse(*old(self), chunk_set(message.changes)),
+            did_recv(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
     {
         let mut patch_log = PatchLog::inactive();
         self.receive_sync_message_inner(sync_state, message, &mut patch_log)
@@ -1152,6 +1181,7 @@ impl Automerge {
     ) -> (r: Result<(), AutomergeError>)
         requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_acc(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
         ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
+            r is Err && r->Err_0 is PatchLogMismatch ==> !old(patch_log).own, r is Err ==> !old(patch_log).own || may_refuse(*old(self), chunk_set(message.changes)),
     {
         let ghost a0 = *self;
         let ghost s0 = *sync_state;

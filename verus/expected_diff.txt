@@ -1,11 +1,13 @@
 === SyncDoc::generate_sync_message
 --- original sync.rs generate_sync_message
 +++ verus/conform.rs generate_sync_message
-@@ -1 +1,13 @@
+@@ -1 +1,15 @@
 -fn generate_sync_message(&self, sync_state: &mut State) -> Option<Message> {
 +pub fn generate_sync_message(&self, sync_state: &mut State) -> (r: Option<Message>)
 +requires a_wf(*self), a_small(*self), a_readable(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
-+ensures gen_post(*self, *old(sync_state), *final(sync_state), r),
++ensures gen_post(*self, *old(sync_state), *final(sync_state), r), did_gen(*self, *old(sync_state), *final(sync_state), r),
++// the note "forget what you sent me" goes out when needs_reset is cleared for a peer that knows it
++(old(sync_state).needs_reset && !final(sync_state).needs_reset && st_sr(*old(sync_state))) ==> r is Some && msg_sr(r->Some_0),
 +// the flag SYNC_RESET is set only when needs_reset and the peer supports it
 +(!old(sync_state).needs_reset || !st_sr(*old(sync_state))) ==> out_wf(r),
 +out_acc(r),
@@ -16,14 +18,14 @@
 +let ghost p = abs_peer(*self, s0);
 +let ghost fake = fake_of(s0);
 +proof { lemma_a_graph(*self); }
-@@ -2,0 +15,2 @@
+@@ -2,0 +17,2 @@
 +// CHANGE [C19]: `vec![]` needs a type; `missing_deps_from(sync_state.their_heads.iter().flatten().copied())`
 +// is `missing_deps_from(&sync_state.their_heads)` (see C7).
-@@ -4 +18,2 @@
+@@ -4 +20,2 @@
 -vec![]
 +let v: Vec<ChangeHash> = Vec::new();
 +v
-@@ -6,10 +21 @@
+@@ -6,10 +23 @@
 -// Only request what we need to reach the peer's advertised heads. This is
 -// deliberately not `get_missing_deps`, which reports the missing dependencies of
 -// _every_ queued change: the queue can contain orphans picked up from another peer
@@ -35,7 +37,7 @@
 -// them.
 -self.missing_deps_from(sync_state.their_heads.iter().flatten().copied())
 +self.missing_deps_from(&sync_state.their_heads)
-@@ -17,6 +23,2 @@
+@@ -17,6 +25,2 @@
 -let their_heads_set = if let Some(ref heads) = sync_state.their_heads {
 -heads.iter().collect::<HashSet<_>>()
 -} else {
@@ -44,7 +46,7 @@
 -let our_have = if our_need.iter().all(|hash| their_heads_set.contains(hash)) {
 +// CHANGE [C10]: the HashSet `their_heads_set` and `.all(..)` replaced by `all_in_opt`.
 +let our_have = if all_in_opt(&our_need, &sync_state.their_heads) {
-@@ -27,8 +29,30 @@
+@@ -27,8 +31,30 @@
 -if let Some(ref their_have) = sync_state.their_have {
 -if let Some(first_have) = their_have.first().as_ref() {
 -if !first_have
@@ -83,20 +85,20 @@
 +assert(haves_ok(rm.have@));
 +assert(out_wf(r));
 +return r;
-@@ -37,0 +62,3 @@
+@@ -37,0 +64,3 @@
 +assert(!M::must_reset(p)) by {
 +if let Some(h) = p.their_have { if h.len() > 0 { assert(h[0].last_sync == vset(s0.their_have->Some_0@[0].last_sync@)); } }
 +}
-@@ -39,3 +66 @@
+@@ -39,3 +68 @@
 -// The remote peer is read-only and will ignore incoming changes.
 -// Skip computing and sending changes to save bandwidth.
 -MessageBuilder::new(vec![], sync_state)
 +MessageBuilder::new(Vec::new(), sync_state)
-@@ -44 +69,2 @@
+@@ -44 +71,2 @@
 -let hashes = self.change_graph.get_hashes(&[]);
 +let hashes = self.change_graph.get_hashes(&Vec::new());
 +proof { lemma_reach_empty(d, n as nat); assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty()); assert(vset(hashes@) =~= a_doc(*self)); assert(vset(sync_state.their_heads->Some_0@) =~= ISet::<int>::empty()); assert(may_send_all(*self, p)); }
-@@ -50,5 +76,4 @@
+@@ -50,5 +78,4 @@
 -// deduplicate the changes to send with those we have already sent and clone it now
 -let hashes: Vec<_> = all_hashes
 -.into_iter()
@@ -106,19 +108,19 @@
 +// CHANGE [C13]: filter/collect replaced by `filter_unsent`.
 +let hashes: Vec<_> = filter_unsent(all_hashes, &sync_state.sent_hashes);
 +proof { assert(vset(hashes@) == M::send_set(d, n, p)); if hashes@.len() > 0 { assert(vset(hashes@).contains(rank(hashes@[0]))); assert(may_send_all(*self, p)); } }
-@@ -56,2 +81,2 @@
+@@ -56,2 +83,2 @@
 -// sending more than a 1/3 of the document?  send everything
 -let all_hashes = self.change_graph.get_hashes(&[]);
 +let all_hashes = self.change_graph.get_hashes(&Vec::new());
 +proof { lemma_reach_empty(d, n as nat); assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty()); assert(vset(all_hashes@) =~= a_doc(*self)); }
-@@ -60 +85,2 @@
+@@ -60 +87,2 @@
 -let changes = self.get_changes_by_hashes(hashes.iter().copied()).ok()?;
 +// CHANGE [C20]: `.ok()?` -> match (the Err arm is excluded by T9).
 +let changes = match self.get_changes_by_hashes(&hashes) { Ok(c) => c, Err(_) => return None };
-@@ -65 +91 @@
+@@ -65 +93 @@
 -MessageBuilder::new(vec![], sync_state)
 +MessageBuilder::new(Vec::new(), sync_state)
-@@ -67,2 +93,33 @@
+@@ -67,2 +95,33 @@
 -let heads_unchanged = sync_state.last_sent_heads == our_heads;
 -let heads_equal = sync_state.their_heads.as_ref() == Some(&our_heads);
 +// Path by path: the builder holds send_set (ordinary branch) or the whole document (send_doc / one-third rule).
@@ -154,19 +156,19 @@
 +if mb_hashes(message_builder).len() > 0 { assert(vset(mb_hashes(message_builder)).contains(rank(mb_hashes(message_builder)[0]))); }
 +} else { if mb_hashes(message_builder).len() == 0 { assert(vset(mb_hashes(message_builder)) =~= ISet::<int>::empty()); } }
 +}
-@@ -70,0 +128 @@
+@@ -70,0 +130 @@
 +assert(M::gen_s(d, n, p, bloom, fake, send, pay).1 is None);
-@@ -73,0 +132 @@
+@@ -73,0 +134 @@
 +assert(M::gen_s(d, n, p, bloom, fake, send, pay).1 is None);
-@@ -78,2 +137,3 @@
+@@ -78,2 +139,3 @@
 -sync_state.last_sent_heads.clone_from(&our_heads);
 -sync_state.sent_hashes.extend(message_builder.hashes());
 +// CHANGE [C21]: `clone_from(&x)` -> `= x.clone()`.
 +sync_state.last_sent_heads = our_heads.clone();
 +extend_hashes(&mut sync_state.sent_hashes, message_builder.hashes());
-@@ -81,0 +142 @@
+@@ -81,0 +144 @@
 +assert((0u8 | 4u8) == 4u8) by (bit_vector);
-@@ -85,6 +146 @@
+@@ -85,6 +148 @@
 -// When switching from read-only to read-write, we need the remote to
 -// clear its sent_hashes so it resends changes we previously ignored.
 -// Peers that advertise Capability::SyncReset understand the SyncReset
@@ -174,14 +176,14 @@
 -// local state, which triggers the same sent_hashes clearing via the
 -// existing "peer lost all data" code path.
 +assert(flags.0 == 4u8);
-@@ -97 +153 @@
+@@ -97 +155 @@
 -vec![]
 +Vec::new()
-@@ -101,0 +158,3 @@
+@@ -101,0 +160,3 @@
 +assert((4u8 & 1u8) == 0u8 && (4u8 & 2u8) == 0u8) by (bit_vector);
 +assert((!s0.needs_reset || !st_sr(s0)) ==> flags.0 == 4u8);
 +assert(sorted_strict(heads_to_send@)) by { assert(sorted_strict(our_heads@)); assert(heads_to_send@.len() == 0 || heads_to_send@ == our_heads@); }
-@@ -108,0 +168,9 @@
+@@ -108,0 +170,10 @@
 +assert(opt_set_eq(s0.their_heads));
 +assert(vset(Seq::<ChangeHash>::empty()) =~= ISet::<int>::empty());
 +assert(abs_peer(*self, *sync_state) =~= M::gen_s(d, n, p, bloom, fake, send, pay).0);
@@ -191,43 +193,47 @@
 +assert(((4u8 | 1u8) & 2u8) == 0u8) by (bit_vector);
 +assert(flags.0 == 4u8 || flags.0 == (4u8 | 1u8));
 +assert(out_acc(Some(sync_message)));
++assert((5u8 & 1u8) != 0u8 && (4u8 | 1u8) == 5u8) by (bit_vector);
 === SyncDoc::receive_sync_message
 --- original sync.rs receive_sync_message
 +++ verus/conform.rs receive_sync_message
 @@ -1 +1 @@
 -fn receive_sync_message(
 +pub fn receive_sync_message(
-@@ -5 +5,4 @@
+@@ -5 +5,6 @@
 -) -> Result<(), AutomergeError> {
 +) -> (r: Result<(), AutomergeError>)
 +requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_acc(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
 +ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
++!(r is Err && r->Err_0 is PatchLogMismatch), r is Err ==> may_refuse(*old(self), chunk_set(message.changes)),
++did_recv(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
 +{
 === Automerge::receive_sync_message_inner
 --- original sync.rs receive_sync_message_inner
 +++ verus/conform.rs receive_sync_message_inner
-@@ -6 +6,9 @@
+@@ -6 +6,10 @@
 -) -> Result<(), AutomergeError> {
 +) -> (r: Result<(), AutomergeError>)
 +requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_acc(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
 +ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
++r is Err && r->Err_0 is PatchLogMismatch ==> !old(patch_log).own, r is Err ==> !old(patch_log).own || may_refuse(*old(self), chunk_set(message.changes)),
 +{
 +let ghost a0 = *self;
 +let ghost s0 = *sync_state;
 +let ghost msg0 = message;
 +let ghost d = a_deps(a0);
 +let ghost n = a_n(a0);
-@@ -18,2 +25,0 @@
+@@ -18,2 +26,0 @@
 -// Any peer that sends the flags section supports V2 messages —
 -// the flags section was introduced alongside V2 support.
-@@ -25 +30,0 @@
+@@ -25 +31,0 @@
 -// Process transient per-message signals
-@@ -30,0 +36,4 @@
+@@ -30,0 +37,4 @@
 +proof {
 +assert(msg_sr(msg0) ==> bset(sync_state.sent_hashes) =~= ISet::<int>::empty());
 +assert(abs_state(*sync_state) == M::Peer { in_flight: false, ..seen(abs_state(s0), msg0) });
 +}
-@@ -33 +42,6 @@
+@@ -33 +43,6 @@
 -self.load_incremental_log_patches(&message_changes.join(), patch_log)?;
 +// CHANGE [C26]: `?` -> match.
 +match self.load_incremental_log_patches(&message_changes.join(), patch_log) {
@@ -235,12 +241,12 @@
 +Err(e) => return Err(e),
 +}
 +// CHANGE [C8]: advance_heads takes Vecs.
-@@ -35,2 +49,2 @@
+@@ -35,2 +50,2 @@
 -&before_heads.iter().collect(),
 -&self.get_heads().into_iter().collect(),
 +&before_heads,
 +&self.get_heads(),
-@@ -40,4 +54,6 @@
+@@ -40,4 +55,6 @@
 -// trim down the sent hashes to those that we know they haven't seen
 -self.filter_changes(&message_heads, &mut sync_state.sent_hashes)?;
 -if changes_is_empty && message_heads == before_heads {
@@ -251,7 +257,7 @@
 +match self.filter_changes(message_heads.as_slice(), &mut sync_state.sent_hashes) {
 +Ok(_) => {}
 +Err(e) => return Err(e),
-@@ -45,4 +61,6 @@
+@@ -45,4 +62,6 @@
 -let known_heads = message_heads
 -.iter()
 -.filter(|head| self.has_change(head))
@@ -262,16 +268,16 @@
 +}
 +// CHANGE [C12]: filter/collect replaced by `known_heads` (verified helper).
 +let known_heads = self.known_heads(&message_heads);
-@@ -50 +68 @@
+@@ -50 +69 @@
 -sync_state.shared_heads.clone_from(&message_heads);
 +sync_state.shared_heads = message_heads.clone();
-@@ -53,2 +71,3 @@
+@@ -53,2 +72,3 @@
 -sync_state.last_sent_heads = Default::default();
 -sync_state.sent_hashes = Default::default();
 +// CHANGE [C27]: Default::default() -> Vec::new() / BTreeSet::new()
 +sync_state.last_sent_heads = Vec::new();
 +sync_state.sent_hashes = BTreeSet::new();
-@@ -57,8 +76,2 @@
+@@ -57,8 +77,2 @@
 -sync_state.shared_heads = sync_state
 -.shared_heads
 -.iter()
@@ -282,7 +288,7 @@
 -.collect::<Vec<_>>();
 +// CHANGE [C9]: itertools chain/unique/sorted -> union_sorted (proved).
 +sync_state.shared_heads = union_sorted(&sync_state.shared_heads, &known_heads);
-@@ -68,0 +82,43 @@
+@@ -68,0 +83,43 @@
 +proof {
 +let p = seen(abs_peer(a0, s0), msg0);
 +let m = abs_msg(msg0);
@@ -380,15 +386,16 @@
 === State::on_timeout
 --- original sync/state.rs on_timeout
 +++ verus/conform.rs on_timeout
-@@ -1 +1,6 @@
+@@ -1 +1,7 @@
 -pub fn on_timeout(&mut self) {
 +pub fn on_timeout(&mut self)
 +ensures
 +abs_state(*final(self)) == M::tmo(abs_state(*old(self))),
 +final(self).read_only == old(self).read_only, final(self).peer_read_only == old(self).peer_read_only,
++final(self).their_capabilities == old(self).their_capabilities,
 +forall|a: Automerge| st_wf(*final(self), a) == st_wf(*old(self), a),
 +{
-@@ -3,0 +9 @@
+@@ -3,0 +10 @@
 +proof { assert(bset(self.sent_hashes) =~= ISet::<int>::empty()); assert(abs_state(*self) =~= M::tmo(abs_state(*old(self)))); }
 === State::supports_v2_messages
 --- original sync/state.rs supports_v2_messages
@@ -3087,7 +3094,7 @@
 === Automerge::seq_for_actor
 --- original automerge.rs seq_for_actor
 +++ verus/apply.rs seq_for_actor
-@@ -1,5 +1,14 @@
+@@ -1,5 +1,16 @@
 -fn seq_for_actor(&self, actor: &ActorId) -> u64 {
 -self.ops
 -.lookup_actor(actor)
@@ -3097,6 +3104,8 @@
 +requires a_fields(*self),
 +// no stored change of this actor has a larger number
 +ensures forall|j: int| 0 <= j < self.change_graph.hashes@.len() && hactor(#[trigger] self.change_graph.hashes@[j]) == actor.0@ ==> hseq(self.change_graph.hashes@[j]) <= r,
++// and every number up to r belongs to one
++forall|s: int| 1 <= s <= r ==> #[trigger] has_num(self.change_graph.hashes@, actor.0@, s),
 +{
 +proof { reveal(a_fields); }
 +// CHANGE [P4]: map/unwrap_or -> match.
@@ -3107,18 +3116,24 @@
 +let g = self.change_graph; let t = self.actors.table@;
 +assert forall|j: int| 0 <= j < g.hashes@.len() && hactor(#[trigger] g.hashes@[j]) == actor.0@ implies hseq(g.hashes@[j]) <= r by {
 +let a = g.actors@[j] as int; assert(t[a].0@ == actor.0@); assert(g.seq@[j] == hseq(g.hashes@[j])); assert(g.seq@[j] <= g.seq_index@[a]@.len());
-@@ -6,0 +16,3 @@
+@@ -6,0 +18,8 @@
++assert forall|s: int| 1 <= s <= r implies #[trigger] has_num(g.hashes@, actor.0@, s) by {
++let a = choose|a: int| 0 <= a < t.len() && (#[trigger] t[a]).0@ == actor.0@ && r == g.seq_index@[a]@.len();
++let j = g.seq_index@[a]@[s - 1] as int;
++assert(g.actors@[j] == a && g.seq@[j] == s); assert(hseq(g.hashes@[j]) == s); assert(hactor(g.hashes@[j]) == actor.0@);
++}
 +}
 +r
 +}
 === Automerge::has_actor_seq
 --- original automerge.rs has_actor_seq
 +++ verus/apply.rs has_actor_seq
-@@ -1 +1,4 @@
+@@ -1 +1,5 @@
 -pub(crate) fn has_actor_seq(&self, change: &Change) -> bool {
 +pub(crate) fn has_actor_seq(&self, change: &Change) -> (r: bool)
 +requires a_fields(*self), change_ok(*change),
 +ensures !r ==> forall|j: int| 0 <= j < self.change_graph.hashes@.len() ==> !same_seq(chash(*change), #[trigger] self.change_graph.hashes@[j]),
++r && hseq(chash(*change)) >= 1 ==> has_num(self.change_graph.hashes@, hactor(chash(*change)), hseq(chash(*change)) as int),
 +{
 === Automerge::apply_changes_log_patches
 --- original automerge.rs apply_changes_log_patches
@@ -3134,7 +3149,7 @@
 +ensures match r {
 +Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(chgs_set(changes@)), a_doc(*final(self)))
 +&& a_queue(*final(self)) == a_queue(*old(self)).union(chgs_set(changes@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
-+Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
++Err(e) => (!(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self))) && (e is PatchLogMismatch ==> !old(patch_log).own) && (!old(patch_log).own || bad_changes(*old(self), chgs_set(changes@))),
 +},
 +{
 === Automerge::apply_changes_batch_log_patches
@@ -3153,11 +3168,11 @@
 +ensures match r {
 +Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(chgs_set(changes@)), a_doc(*final(self)))
 +&& a_queue(*final(self)) == a_queue(*old(self)).union(chgs_set(changes@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
-+Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
++Err(e) => (!(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self))) && (e is PatchLogMismatch ==> !old(log).own) && (!old(log).own || bad_changes(*old(self), chgs_set(changes@))),
 +},
 +{
 +let ghost a0 = *self; let ghost input = changes@; let ghost cs = self.staged.changes@; let ghost hs = self.change_graph.hashes@;
-@@ -10,11 +18,16 @@
+@@ -10,11 +18,17 @@
 -log.validate(&self.ops.actors)?;
 -let mut seen: HashSet<ChangeHash> = self.staged.iter().map(Change::hash).collect();
 -let mut actor_seqs: HashMap<ActorId, HashSet<u64>> = HashMap::new();
@@ -3171,6 +3186,7 @@
 -actor_author.insert(change.actor_id().clone());
 +// CHANGE [P1]: `log_accepts` stands for the patch-log calls that can fail.
 +if !log_accepts(log) { return Err(AutomergeError::PatchLogMismatch); }
++let ghost own = log.own; let ghost all = a_doc(a0).union(a_queue(a0)).union(chgs_set(input));
 +proof { reveal(a_fields); }
 +// CHANGE [Q1]: the map from actors to their queued numbers is replaced by `seq_taken`.
 +let mut seen: HashSet<ChangeHash> = HashSet::new();
@@ -3185,15 +3201,16 @@
 +assert forall|h: ChangeHash| #[trigger] seen@.contains(h) <==> exists|k: int| 0 <= k < i + 1 && chash(#[trigger] cs[k]) == h by {
 +if s0.contains(h) { let k = choose|k: int| 0 <= k < i && chash(#[trigger] cs[k]) == h; assert(chash(cs[k]) == h); }
 +if h == chash(cs[i as int]) { assert(chash(cs[i as int]) == h); }
-@@ -22,0 +36,2 @@
+@@ -22,0 +37,2 @@
 +i += 1;
 +}
-@@ -24 +39,13 @@
+@@ -24 +40,14 @@
 -for change in changes {
 +// CHANGE [Q3]: `for change in changes` -> the changes are taken from the front one by one.
 +let mut changes = changes; let ghost mut n: int = 0;
++#[verifier::loop_isolation(false)]
 +while changes.len() > 0
-+invariant 0 <= n <= input.len(), changes@ == input.skip(n), chgs_ok(input), *self == a0, a0 == *old(self), a_wf(a0), a_fields(a0), g_inv(a0.change_graph), staged_ok(a0.staged), cs == a0.staged.changes@, hs == a0.change_graph.hashes@, batch_ok(incoming),
++invariant 0 <= n <= input.len(), changes@ == input.skip(n), chgs_ok(input), chained(chgs_set(input)), all == a_doc(a0).union(a_queue(a0)).union(chgs_set(input)), *self == a0, a0 == *old(self), a_wf(a0), a_fields(a0), g_inv(a0.change_graph), staged_ok(a0.staged), cs == a0.staged.changes@, hs == a0.change_graph.hashes@, batch_ok(incoming),
 +forall|h: ChangeHash| #[trigger] seen@.contains(h) <==> has_hash(cs, h) || has_hash(incoming.changes@, h),
 +forall|h: ChangeHash| #[trigger] has_hash(incoming.changes@, h) ==> has_hash(input, h) && !hs.contains(h),
 +forall|k: int| 0 <= k < n ==> hs.contains(chash(#[trigger] input[k])) || seen@.contains(chash(input[k])),
@@ -3203,16 +3220,26 @@
 +{
 +let change = changes.remove(0);
 +proof { assert(change == input[n]); assert(change_ok(input[n])); assert(changes@ =~= input.skip(n + 1)); assert(has_hash(input, chash(input[n]))); }
-@@ -25,0 +53 @@
+@@ -25,0 +55 @@
 +let ghost seen0 = seen@; let ghost in0 = incoming.changes@;
-@@ -26,0 +55 @@
+@@ -26,0 +57 @@
 +proof { n = n + 1; }
-@@ -32 +61,3 @@
+@@ -28,0 +60,4 @@
++proof {
++assert(!hs.contains(hash) && !has_hash(cs, hash) && !has_hash(in0, hash)); lemma_chgs_has(input, hash); assert(all.contains(rank(hash)));
++assert(chain_ok(hash)) by { reveal(chained); }
++}
+@@ -29,0 +65,4 @@
++proof {
++let j = choose|j: int| 0 <= j < hs.len() && hactor(#[trigger] hs[j]) == hactor(hash) && hseq(hs[j]) == hseq(hash);
++assert(hs.contains(hs[j])); assert(a_doc(a0).contains(rank(hs[j]))); lemma_clash(all, hs[j], hash);
++}
+@@ -32 +71,3 @@
 -return Err(AutomergeError::duplicate_seq(&change));
 +proof { lemma_fewer(a0, *self); }
 +// CHANGE [P6]: the error does not say which change it was, here and below.
 +return Err(AutomergeError::DuplicateSeqNumber);
-@@ -34,5 +65,4 @@
+@@ -34,5 +75,7 @@
 -if actor_seqs
 -.get(change.actor_id())
 -.is_some_and(|seqs| seqs.contains(&change.seq()))
@@ -3220,23 +3247,28 @@
 -return Err(AutomergeError::duplicate_seq(&change));
 +// CHANGE [Q1].
 +if seq_taken(&self.staged.changes, &change) || seq_taken(&incoming.changes, &change) {
-+proof { lemma_kept(a0); }
-+return Err(AutomergeError::DuplicateSeqNumber);
-@@ -40,9 +70,4 @@
++proof {
++lemma_kept(a0);
++if has_seq(cs, hash) { lemma_taken(cs, all, change); } else {
++assert forall|x: int| chgs_set(in0).contains(x) implies all.contains(x) by { let i = choose|i: int| 0 <= i < in0.len() && rank(chash(#[trigger] in0[i])) == x; assert(has_hash(in0, chash(in0[i]))); lemma_chgs_has(input, chash(in0[i])); }
++lemma_taken(in0, all, change);
+@@ -40,6 +82,0 @@
 -// TODO(finto): Refactor with BatchBuilder pattern
 -if change.author().is_some()
 -&& (self.get_author_for_actor(change.actor_id()).is_some()
 -|| actor_author.contains(change.actor_id()))
 -{
 -return Err(AutomergeError::duplicate_author(&change));
--}
+@@ -47,2 +84,6 @@
 -if change.author().is_some() && change.seq() != 1 {
 -return Err(AutomergeError::author_on_non_initial_seq(&change));
++return Err(AutomergeError::DuplicateSeqNumber);
++}
 +// CHANGE [P1]: the two author checks.
 +if author_error(&*self, &change) {
-+proof { lemma_kept(a0); }
++proof { lemma_kept(a0); assert(author_bad(a0, change)); assert(bad_author(a0, chgs_set(input))) by { reveal(bad_author); } }
 +return Err(AutomergeError::Author);
-@@ -51,6 +76,10 @@
+@@ -51,6 +92,10 @@
 -actor_seqs
 -.entry(change.actor_id().clone())
 -.or_default()
@@ -3253,11 +3285,11 @@
 +assert forall|k: int| 0 <= k < v.len() implies !has_hash(cs, chash(#[trigger] v[k])) && !has_seq(cs, chash(v[k])) by { if k < in0.len() { assert(v[k] == in0[k]); } else { assert(!seen0.contains(hash)); } }
 +assert forall|k: int, j: int| 0 <= k < v.len() && 0 <= j < hs.len() implies !same_seq(chash(#[trigger] v[k]), #[trigger] hs[j]) by { if k < in0.len() { assert(v[k] == in0[k]); } }
 +n = n + 1;
-@@ -58 +86,0 @@
+@@ -58 +102,0 @@
 -incoming.push(change)?;
-@@ -59,0 +88 @@
+@@ -59,0 +104 @@
 +let ghost inc = incoming.changes@;
-@@ -61 +90,5 @@
+@@ -61 +106,5 @@
 -self.apply_ready(log)?;
 +proof { lemma_extended(a0, input, inc, *self); }
 +let ghost a1 = *self;
@@ -3273,7 +3305,7 @@
 +requires loose(*old(self)),
 +ensures match r {
 +Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)), a_doc(*final(self))) && a_queue(*final(self)) == a_queue(*old(self)).difference(a_doc(*final(self))) && a_wf(*final(self)),
-+Err(e) => e is PatchLogMismatch,
++Err(e) => e is PatchLogMismatch && !old(log).own,
 +},
 +{
 +let ghost a0 = *self; let ghost cs = self.staged.changes@; let ghost hs = self.change_graph.hashes@;
@@ -3451,20 +3483,22 @@
 +// the applied changes are the largest set that the queue and the new changes allow, the rest is queued
 +Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(bytes_set(data@)), a_doc(*final(self)))
 +&& a_queue(*final(self)) == a_queue(*old(self)).union(bytes_set(data@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
-+Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
++Err(e) => (!(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self))) && (e is PatchLogMismatch ==> !old(patch_log).own) && (!old(patch_log).own || may_refuse(*old(self), bytes_set(data@))),
 +},
 +{
 +let ghost a0 = *self; let ghost b = bytes_set(data@);
 +proof { lemma_a_graph(a0); }
-@@ -7 +17,6 @@
+@@ -7 +17,8 @@
 -let mut doc = Self::load_with_options(
 +// CHANGE [P8]: this branch is `load_into_empty`.
 +proof { assert(a_doc(a0).union(a_queue(a0)).union(b) =~= b); assert(a_queue(a0).union(b) =~= b); }
-+return self.load_into_empty(data, patch_log);
++let r = self.load_into_empty(data, patch_log);
++proof { if load_bad(data@) { reveal(bad_load); } }
++return r;
 +}
 +// CHANGE [P1]: the text encoding and the mark-order check are not passed.
 +let changes = match load_changes(
-@@ -9,24 +23,0 @@
+@@ -9,24 +25,0 @@
 -LoadOptions::new()
 -.text_encoding(self.text_encoding())
 -.on_partial_load(OnPartialLoad::Ignore)
@@ -3489,15 +3523,15 @@
 -let changes = match load::load_changes(
 -storage::parse::Input::new(data),
 -self.text_encoding(),
-@@ -34 +24,0 @@
+@@ -34 +26,0 @@
 -load::MarkOrderValidation::Validate,
-@@ -36,3 +26,2 @@
+@@ -36,3 +28,2 @@
 -load::LoadedChanges::Complete(c) => c,
 -load::LoadedChanges::Partial { error, loaded, .. } => {
 -tracing::warn!(successful_chunks=loaded.len(), err=?error, "partial load");
 +LoadedChanges::Complete(c) => c,
 +LoadedChanges::Partial { loaded, .. } => {
-@@ -42,4 +31,6 @@
+@@ -42,4 +33,6 @@
 -let start = self.ops.len();
 -self.apply_changes_log_patches(changes, patch_log)?;
 -let delta = self.ops.len() - start;
@@ -3508,9 +3542,9 @@
 +let u = a_doc(a0).union(a_queue(a0)).union(b);
 +assert(a_doc(a0).union(a_queue(a0)).union(l).subset_of(u));
 +lemma_cap_sub(a_doc(a0).union(a_queue(a0)).union(l), u);
-@@ -46,0 +38,8 @@
+@@ -46,0 +40,8 @@
 +// CHANGE [P4]: `?` -> match. CHANGE [P1]: the count of new operations is not computed.
-+match self.apply_changes_log_patches(changes, patch_log) { Ok(_) => {}, Err(e) => return Err(e) }
++match self.apply_changes_log_patches(changes, patch_log) { Ok(_) => {}, Err(e) => { proof { if bad_changes(a0, l) { lemma_bad_more(a0, l, b); } } return Err(e); } }
 +proof {
 +let q = a_queue(a0); let s = a_doc(a0); let s2 = a_doc(*self);
 +assert(q.union(l).difference(s2) =~= q.union(b).difference(s2));
