@@ -2,8 +2,8 @@
 // Proved: under wf() no panic/overflow, and no false negatives (from_hashes(hs) contains every h in hs).
 // Diff against the original is checked by check_diff.py (expected_diff.txt).
 use vstd::prelude::*;
+use crate::hash::*;
 verus! {
-pub struct ChangeHash(pub [u8; 32]);
 pub struct BloomFilter { pub num_entries: u32, pub num_bits_per_entry: u32, pub num_probes: u32, pub bits: Vec<u8> }
 
 // CHANGE 1: u32::from_le_bytes unsupported -> explicit shifts (same value)
@@ -40,9 +40,16 @@ proof fn lemma_split(probe: usize, idx: usize, k: u8)
 {
     assert(idx == probe / 8 && (k as usize) == probe % 8 && k < 8) by (bit_vector) requires idx == probe >> 3, k == (probe & 7) as u8;
 }
+// what the sync code relies on: the filter as a set of model changes
+pub open spec fn bloom_ok(b: BloomFilter) -> bool { b.num_entries != 0 ==> b.wf() }
+pub open spec fn has(b: BloomFilter, h: ChangeHash) -> bool { b.num_entries != 0 && b.contains_hash_spec(&h) }
+pub open spec fn bloom_set(b: BloomFilter) -> ISet<int> { ISet::new(|x: int| exists|h: ChangeHash| #[trigger] has(b, h) && rank(h) == x) }
+pub broadcast proof fn lemma_bloom_set(b: BloomFilter, h: ChangeHash) ensures #[trigger] bloom_set(b).contains(rank(h)) == has(b, h)
+{ broadcast use lemma_rank_inj; }
 impl BloomFilter {
     // CHANGE 7: Default impl written as an inherent fn (consts inlined); proves the default filter contains nothing.
-    pub fn default() -> (r: Self) ensures r.num_entries == 0 {
+    pub fn default() -> (r: Self) ensures r.num_entries == 0, bloom_ok(r), bloom_set(r) == ISet::<int>::empty() {
+        proof { assert forall|b: BloomFilter| b.num_entries == 0 implies #[trigger] bloom_set(b) =~= ISet::<int>::empty() by { } }
         BloomFilter { num_entries: 0, num_bits_per_entry: 10, num_probes: 7, bits: Vec::new() }
     }
     // the precondition the real code silently needs (CHANGE 2: added as requires)
@@ -166,8 +173,10 @@ impl BloomFilter {
 
     pub fn contains_hash(&self, hash: &ChangeHash) -> (r: bool)
         requires self.num_entries != 0 ==> self.wf()   // CHANGE 2 again: the real code lacks this
-        ensures self.num_entries != 0 ==> (r <==> contains(hash.0, self.num_probes, self.bits@)), self.num_entries == 0 ==> !r
+        ensures self.num_entries != 0 ==> (r <==> contains(hash.0, self.num_probes, self.bits@)), self.num_entries == 0 ==> !r,
+            r == bloom_set(*self).contains(rank(*hash)),
     {
+        broadcast use lemma_bloom_set;
         if self.num_entries == 0 { false } else {
             let probes = self.get_probes(hash);
             let mut j: usize = 0;
@@ -180,6 +189,8 @@ impl BloomFilter {
                 if let Some(bit) = self.get_bit(probes[j] as usize) {
                     if bit == 0 {
                         assert(!crate::bloom::bit(self.bits@, probe(hash.0, self.num_probes, self.bits@, j as nat)));
+                        assert(has(*self, *hash) == false);
+                        proof { lemma_bloom_set(*self, *hash); }
                         return false;
                     }
                 }
@@ -195,25 +206,32 @@ impl BloomFilter {
     // CHANGE 5: generic ExactSizeIterator<Borrow<ChangeHash>> -> &Vec<ChangeHash>
     // CHANGE 6: bits_capacity f64 ceil -> integer ceil; size cap as precondition
     pub fn from_hashes(hashes: &Vec<ChangeHash>) -> (f: Self)
-        requires 0 < hashes.len() <= 0x0CCC_CCCC
-        ensures f.num_entries != 0, f.wf(), forall|i: int| 0 <= i < hashes.len() ==> f.contains_hash_spec(&hashes[i])
+        requires hashes.len() <= 0x0CCC_CCCC
+        ensures hashes.len() > 0 ==> f.num_entries != 0, bloom_ok(f), vset(hashes@).subset_of(bloom_set(f)),
+            forall|i: int| 0 <= i < hashes.len() ==> f.contains_hash_spec(&hashes[i])
     {
         let num_entries = hashes.len() as u32;
         let num_bits_per_entry: u32 = 10;
         let num_probes: u32 = 7;
         let cap = ((num_entries as u64 * num_bits_per_entry as u64 + 7) / 8) as usize;
-        assert(0 < cap <= 0x1000_0000) by (nonlinear_arith) requires cap == (num_entries as u64 * 10 + 7) / 8, 0 < num_entries <= 0x0CCC_CCCC;
+        assert(num_entries > 0 ==> 0 < cap <= 0x1000_0000) by (nonlinear_arith) requires cap == (num_entries as u64 * 10 + 7) / 8, num_entries <= 0x0CCC_CCCC;
         let bits = vec![0u8; cap];
         let mut filter = Self { num_entries, num_bits_per_entry, num_probes, bits };
         
         let mut i: usize = 0;
         while i < hashes.len()
-            invariant filter.wf(), filter.num_entries != 0, filter.num_probes == 7,
+            invariant hashes.len() > 0 ==> filter.wf() && filter.num_entries != 0, filter.num_probes == 7, hashes.len() == 0 ==> filter.num_entries == 0,
                 forall|k: int| 0 <= k < i ==> filter.contains_hash_spec(&hashes[k]),
             decreases hashes.len() - i
         {
             filter.add_hash(&hashes[i]);
             i = i + 1;
+        }
+        proof {
+            assert forall|x: int| vset(hashes@).contains(x) implies bloom_set(filter).contains(x) by {
+                let k = choose|k: int| 0 <= k < hashes.len() && rank(#[trigger] hashes@[k]) == x;
+                assert(has(filter, hashes@[k]));
+            }
         }
         filter
     }

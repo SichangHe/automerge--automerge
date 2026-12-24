@@ -1,19 +1,26 @@
 // Shared by all conformance files: the real 32-byte change hash, its order, and the numbering that links hashes to
 // the model's int changes. Also the opaque `Change` and what is trusted about it.
 //
-// The model numbers changes so that dependencies have smaller numbers. Real hashes have no such order. `rank` is an
-// arbitrary one-to-one numbering of all 32-byte hashes with 0 <= rank < N(). Proofs know nothing else about it, so
-// they hold for every such numbering. `M::wf(gdeps(), N())` says that dependencies get smaller numbers; some numbering
-// satisfies it exactly when the dependency relation is acyclic. The byte order `hlt` (derived Ord) is separate from `rank`.
+// The model numbers changes so that dependencies have smaller numbers. Real hashes have no such order. `rank` is some
+// one-to-one numbering of all 32-byte hashes with 0 <= rank < N(), and one where dependencies get smaller numbers if any
+// exists. So the assumption `M::wf(gdeps(), N())` says exactly that dependencies have no cycle (lemma_wf_is_acyclic).
+// The byte order `hlt` (derived Ord) is separate from `rank`.
 use vstd::prelude::*;
 use vstd::arithmetic::power::*;
+use vstd::std_specs::cmp::{OrdSpec, OrdSpecImpl, PartialOrdSpec, PartialOrdSpecImpl, PartialEqSpec, PartialEqSpecImpl};
+use core::cmp::Ordering;
 use crate::model as M;
 
 verus! {
 
-// CHANGE [H1]: derives Hash and Ord dropped here (Hash is implemented below; order is `hash_lt`).
-#[derive(PartialEq, Eq, Clone, Copy, Structural)]
+// CHANGE [H1]: the derives PartialEq, Ord, PartialOrd and Hash are written out by hand (== is byte equality, order is `hash_lt`).
+#[derive(Eq, Clone, Copy)]
 pub struct ChangeHash(pub [u8; 32]);
+impl PartialEqSpecImpl for ChangeHash {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool { *self == *other }
+}
+impl PartialEq for ChangeHash { fn eq(&self, other: &Self) -> bool { hash_eq(self, other) } }
 
 // ---- numbering
 pub open spec fn enc(s: Seq<u8>) -> int decreases s.len() {
@@ -24,7 +31,16 @@ pub open spec fn numbering(f: spec_fn(ChangeHash) -> int) -> bool {
     &&& forall|a: ChangeHash, b: ChangeHash| #![trigger f(a), f(b)] f(a) == f(b) ==> a == b
     &&& forall|a: ChangeHash| #![trigger f(a)] 0 <= f(a) < N()
 }
-pub closed spec fn rank(h: ChangeHash) -> int { (choose|f: spec_fn(ChangeHash) -> int| numbering(f))(h) }
+// every dependency gets a smaller number than the change that needs it
+pub open spec fn respects(f: spec_fn(ChangeHash) -> int) -> bool {
+    forall|h: ChangeHash, d: ChangeHash| #[trigger] hdeps(h).contains(d) ==> f(d) < f(h)
+}
+// a numbering that respects dependencies if there is one (that is: if no change depends on itself, however indirectly)
+pub open spec fn acyclic() -> bool { exists|f: spec_fn(ChangeHash) -> int| #[trigger] numbering(f) && respects(f) }
+pub closed spec fn rank(h: ChangeHash) -> int {
+    if acyclic() { (choose|f: spec_fn(ChangeHash) -> int| #[trigger] numbering(f) && respects(f))(h) }
+    else { (choose|f: spec_fn(ChangeHash) -> int| numbering(f))(h) }
+}
 
 proof fn lemma_enc_bound(s: Seq<u8>) ensures 0 <= enc(s) < pow(256, s.len()) decreases s.len() {
     if s.len() == 0 { lemma_pow0(256); } else {
@@ -51,7 +67,7 @@ pub proof fn lemma_rank() ensures numbering(|h: ChangeHash| rank(h)) {
         }
         assert forall|a: ChangeHash| #![trigger f(a)] 0 <= f(a) < N() by { lemma_enc_bound(a.0@); }
     }
-    let g = choose|f: spec_fn(ChangeHash) -> int| numbering(f);
+    let g = if acyclic() { choose|f: spec_fn(ChangeHash) -> int| #[trigger] numbering(f) && respects(f) } else { choose|f: spec_fn(ChangeHash) -> int| numbering(f) };
     assert(numbering(g));
     assert forall|a: ChangeHash, b: ChangeHash| #![trigger rank(a), rank(b)] rank(a) == rank(b) implies a == b by { assert(g(a) == g(b)); }
     assert forall|a: ChangeHash| 0 <= #[trigger] rank(a) < N() by { assert(0 <= g(a) < N()); }
@@ -91,6 +107,29 @@ pub open spec fn gdeps() -> M::Deps {
 pub broadcast proof fn lemma_gdeps(h: ChangeHash) ensures #[trigger] gdeps()(rank(h)) == vset(hdeps(h)) {
     broadcast use lemma_rank_inj;
     assert(gdeps()(rank(h)) =~= vset(hdeps(h)));
+}
+
+// The assumption `M::wf(gdeps(), N())` made by every theorem says exactly that dependencies have no cycle.
+pub proof fn lemma_wf_is_acyclic() ensures M::wf(gdeps(), N()) <==> acyclic() {
+    broadcast use {lemma_rank_bound, lemma_gdeps};
+    let r = |h: ChangeHash| rank(h);
+    lemma_rank();
+    if acyclic() {
+        let g = choose|f: spec_fn(ChangeHash) -> int| #[trigger] numbering(f) && respects(f);
+        assert forall|c: int, x: int| #[trigger] gdeps()(c).contains(x) implies 0 <= x && x < c by {
+            let h = choose|h: ChangeHash| rank(h) == c && #[trigger] vset(hdeps(h)).contains(x);
+            let i = choose|i: int| 0 <= i < hdeps(h).len() && rank(#[trigger] hdeps(h)[i]) == x;
+            assert(hdeps(h).contains(hdeps(h)[i]));
+            assert(g(hdeps(h)[i]) < g(h));
+        }
+    }
+    if M::wf(gdeps(), N()) {
+        assert forall|h: ChangeHash, d: ChangeHash| #[trigger] hdeps(h).contains(d) implies r(d) < r(h) by {
+            lemma_vset_has(hdeps(h), d);
+            assert(gdeps()(rank(h)).contains(rank(d)));
+        }
+        assert(numbering(r) && respects(r));
+    }
 }
 
 // ---- the change (contents opaque)
@@ -152,6 +191,33 @@ pub fn hash_lt(a: &ChangeHash, b: &ChangeHash) -> (r: bool) ensures r == hlt(*a,
         i += 1;
     }
     false
+}
+// CHANGE [H1]: the original derives PartialOrd and Ord on `ChangeHash([u8; 32])`; the derived order is this one.
+impl PartialOrdSpecImpl for ChangeHash {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<Ordering> { Some(hcmp(*self, *other)) }
+}
+impl OrdSpecImpl for ChangeHash {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Self) -> Ordering { hcmp(*self, *other) }
+}
+fn hash_cmp(a: &ChangeHash, b: &ChangeHash) -> (r: Ordering) ensures r == hcmp(*a, *b) {
+    broadcast use group_hlt;
+    if hash_lt(a, b) { Ordering::Less } else if hash_eq(a, b) { Ordering::Equal } else { Ordering::Greater }
+}
+impl PartialOrd for ChangeHash { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(hash_cmp(self, other)) } }
+impl Ord for ChangeHash { fn cmp(&self, other: &Self) -> Ordering { hash_cmp(self, other) } }
+pub open spec fn hcmp(a: ChangeHash, b: ChangeHash) -> Ordering {
+    if hlt(a, b) { Ordering::Less } else if a == b { Ordering::Equal } else { Ordering::Greater }
+}
+pub broadcast proof fn lemma_obeys_cmp()
+    ensures #[trigger] vstd::laws_cmp::obeys_cmp::<ChangeHash>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ChangeHash>(),
+{
+    broadcast use group_hlt;
+    reveal(vstd::laws_eq::obeys_eq_spec_properties);
+    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
+    reveal(vstd::laws_cmp::obeys_partial_cmp_spec_properties);
 }
 pub fn hash_eq(a: &ChangeHash, b: &ChangeHash) -> (r: bool) ensures r == (*a == *b) {
     let mut i: usize = 0;

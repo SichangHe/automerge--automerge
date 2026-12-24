@@ -1,8 +1,8 @@
 // Part F (vlm47_amcode#7): a failing receive_sync_message. Kept in its own file so that conform.rs is unchanged.
 use vstd::prelude::*;
 use crate::model as M;
-use crate::model::vset;
 use crate::conform::*;
+use crate::runs::*;
 
 verus! {
 

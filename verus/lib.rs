@@ -3,5 +3,6 @@ pub mod model;
 pub mod hash;
 pub mod bloom;
 pub mod conform;
+pub mod runs;
 pub mod hts;
 pub mod recverr;
