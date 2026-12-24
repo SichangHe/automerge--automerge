@@ -45,13 +45,13 @@ impl Automerge {
     // CHANGE [S6]: method form; `g` is `self`. Proved against the model's `hashes_to_send` (see the end of the body).
     #[verifier::rlimit(60)]
     pub fn get_hashes_to_send(&self, have: &[Have], need: &[ChangeHash]) -> (r: Result<Vec<ChangeHash>, AutomergeError>)
-        requires a_wf(*self), a_linear(*self), haves_ok(have@),
+        requires a_wf(*self), haves_ok(have@),
             forall|k: int, x: ChangeHash| 0 <= k < have@.len() && have@[k].last_sync@.contains(x) ==> a_doc(*self).contains(rank(x)),
         ensures r is Ok,
             r is Ok ==> vset(r->Ok_0@) == M::hashes_to_send(a_deps(*self), a_n(*self), a_doc(*self), abs_haves(have@), vset(need@)),
     {
     let g = self;
-    proof { lemma_a_graph(*g); }
+    proof { lemma_a_graph(*g); lemma_a_linear(*g); }
     // need filtered by has_change
     let mut need2: Vec<ChangeHash> = Vec::new();
     let mut i: usize = 0;

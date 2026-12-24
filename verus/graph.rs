@@ -1471,6 +1471,7 @@ pub open spec fn added(g0: ChangeGraph, g: ChangeGraph, parent: u32) -> bool {
     &&& if lo == hi { g.edges@ == g0.edges@.push(new) && g.parents@ == g0.parents@.update(n - 1, Some(hi as u32)) }
         else { g.edges@ == g0.edges@.push(new).update(hi - 1, Edge { target: g0.edges@[hi - 1].target, next: Some(hi as u32) }) && g.parents@ == g0.parents@ }
 }
+#[verifier::spinoff_prover]
 #[verifier::rlimit(80)]
 proof fn lemma_added_edges(g0: ChangeGraph, g: ChangeGraph, parent: u32)
     requires g0.hashes@.len() > 0, g_edges(g0), g0.edges@.len() + 1 < u32::MAX, parent < g0.hashes@.len() - 1, added(g0, g, parent),
@@ -1665,6 +1666,7 @@ impl ChangeGraph {
         let ghost g0 = *self;
         let hash = change.hash();
 
+        // CHANGE [G5]: `nodes_by_hash.contains_key` -> `has_change`, the same test.
         if self.has_change(&hash) {
             proof { lemma_present_deps(g0, *change); }
             return Ok(hash);
@@ -1737,5 +1739,256 @@ impl ChangeGraph {
 proof fn lemma_present_deps(g: ChangeGraph, c: Change) requires g_inv(g), change_ok(c), g.hashes@.contains(c.hash), ensures has_deps(g, c), {
     let i = choose|i: int| 0 <= i < g.hashes@.len() && g.hashes@[i] == c.hash;
     assert forall|k: int| 0 <= k < c.dependencies@.len() implies g.hashes@.contains(#[trigger] c.dependencies@[k]) by { assert(hdeps(c.hash).contains(c.dependencies@[k])); lemma_par_dep(g, i, c.dependencies@[k]); }
+}
+
+// =====================================================================================
+// A new actor, and the consequences of chained changes
+// =====================================================================================
+// where actor `a` goes when a slot is inserted at `at`
+pub open spec fn sh(a: int, at: int) -> int { if a >= at { a + 1 } else { a } }
+// `h` is `g` with an empty slot at `at`
+pub open spec fn slotted(g: ChangeGraph, h: ChangeGraph, at: int) -> bool {
+    &&& h.edges == g.edges && h.hashes == g.hashes && h.parents == g.parents && h.seq == g.seq && h.heads == g.heads && h.nodes_by_hash == g.nodes_by_hash && h.ends == g.ends
+    &&& h.actors@.len() == g.actors@.len() && forall|i: int| 0 <= i < g.actors@.len() ==> #[trigger] h.actors@[i] == sh(g.actors@[i] as int, at)
+    &&& h.seq_index@.len() == g.seq_index@.len() + 1 && h.seq_index@[at]@.len() == 0
+    &&& forall|a: int| 0 <= a < g.seq_index@.len() ==> h.seq_index@[sh(a, at)] == #[trigger] g.seq_index@[a]
+}
+pub open spec fn clock_slotted(c: SeqClock, d: SeqClock, at: int) -> bool { d.0@ == c.0@.insert(at, None) }
+proof fn lemma_clk_slot(g: ChangeGraph, h: ChangeGraph, at: int, c: SeqClock, d: SeqClock, s: ISet<int>)
+    requires g_index(g), pars(h) == pars(g), slotted(g, h, at), g.actors@.len() == g.hashes@.len(), 0 <= at <= g.seq_index@.len(), clock_slotted(c, d, at), clk(tb(g), c, s),
+    ensures clk(tb(h), d, s),
+{
+    let t = tb(g); let u = tb(h);
+    assert forall|a: int| 0 <= a < t.na implies val(d, sh(a, at)) == #[trigger] val(c, a) by { }
+    assert(val(d, at) == 0);
+    assert forall|i: int| #[trigger] s.contains(i) implies 0 <= i < u.p.len() && u.s[i] <= val(d, u.a[i] as int) by {
+        assert(t.s[i] <= val(c, t.a[i] as int)); assert(g.actors@[i] < g.seq_index@.len()); assert(h.actors@[i] == sh(g.actors@[i] as int, at));
+        assert(val(d, sh(t.a[i] as int, at)) == val(c, t.a[i] as int));
+    }
+    assert forall|b: int| 0 <= b < u.na && #[trigger] val(d, b) > 0 implies exists|i: int| #[trigger] s.contains(i) && u.a[i] == b && u.s[i] == val(d, b) by {
+        let a = if b > at { b - 1 } else { b };
+        assert(b != at && sh(a, at) == b); assert(val(d, sh(a, at)) == val(c, a));
+        let i = choose|i: int| #[trigger] s.contains(i) && t.a[i] == a && t.s[i] == val(c, a);
+        assert(h.actors@[i] == sh(g.actors@[i] as int, at));
+    }
+    assert(ck_ok(d, u.na)) by { assert forall|a: int| 0 <= a < u.na implies #[trigger] d.0@[a] != Some(0u32) by { if a < at { assert(c.0@[a] != Some(0u32)); } else if a > at { assert(c.0@[a - 1] != Some(0u32)); } } }
+}
+proof fn lemma_slotted_pars(g: ChangeGraph, h: ChangeGraph, at: int) requires slotted(g, h, at), ensures pars(h) == pars(g), forall|i: int| 0 <= i < g.hashes@.len() ==> #[trigger] par(h, i) == par(g, i), {
+    assert forall|i: int| 0 <= i < g.hashes@.len() implies #[trigger] par(h, i) == par(g, i) by { assert(par(h, i) =~= par(g, i)); }
+    assert(pars(h) =~= pars(g));
+}
+proof fn lemma_slotted_edges(g: ChangeGraph, h: ChangeGraph, at: int) requires slotted(g, h, at), g_edges(g), ensures g_edges(h), { }
+proof fn lemma_slotted_hash(g: ChangeGraph, h: ChangeGraph, at: int) requires slotted(g, h, at), g_hash(g), g_heads(g), ensures g_hash(h), g_heads(h), { }
+proof fn lemma_slotted_index(g: ChangeGraph, h: ChangeGraph, at: int) requires slotted(g, h, at), g_index(g), g_meta(g), g.actors@.len() == g.hashes@.len(), 0 <= at <= g.seq_index@.len(), ensures g_index(h), g_meta(h), {
+    let n = g.hashes@.len(); let ix = g.seq_index@; let jx = h.seq_index@;
+    assert forall|i: int| 0 <= i < n implies #[trigger] h.actors@[i] < jx.len() && 1 <= h.seq@[i] <= jx[h.actors@[i] as int]@.len() && jx[h.actors@[i] as int]@[h.seq@[i] - 1] == i by {
+        let a = g.actors@[i] as int; assert(a < ix.len()); assert(jx[sh(a, at)] == ix[a]);
+    }
+    assert forall|b: int, k: int| 0 <= b < jx.len() && 0 <= k < jx[b]@.len() implies (#[trigger] jx[b]@[k]) < n && h.actors@[jx[b]@[k] as int] == b && h.seq@[jx[b]@[k] as int] == k + 1 by {
+        let a = if b > at { b - 1 } else { b };
+        assert(b != at); assert(sh(a, at) == b); assert(jx[sh(a, at)] == ix[a]); assert(ix[a]@[k] < n);
+        assert(h.actors@[ix[a]@[k] as int] == sh(g.actors@[ix[a]@[k] as int] as int, at));
+    }
+    assert forall|i: int| 0 <= i < n implies #[trigger] h.seq@[i] == hseq(h.hashes@[i]) by { assert(g.seq@[i] == hseq(g.hashes@[i])); }
+    assert forall|i: int, j: int| 0 <= i < n && 0 <= j < n implies (#[trigger] h.actors@[i] == #[trigger] h.actors@[j] <==> hactor(h.hashes@[i]) == hactor(h.hashes@[j])) by {
+        assert(h.actors@[i] == sh(g.actors@[i] as int, at)); assert(h.actors@[j] == sh(g.actors@[j] as int, at));
+        assert(g.actors@[i] == g.actors@[j] <==> hactor(g.hashes@[i]) == hactor(g.hashes@[j]));
+    }
+}
+impl SeqClock {
+    // CHANGE [G1]: takes the position instead of an ActorShift token.
+    pub(crate) fn shift_actor(&mut self, at: usize)
+        requires at <= old(self).0@.len(), ensures clock_slotted(*old(self), *final(self), at as int),
+    {
+        self.0.insert(at, None)
+    }
+}
+impl ChangeGraph {
+    /// Make room for an actor just inserted into the document's actor table.
+    // CHANGE [G1]: takes the position instead of an ActorShift token.
+    pub(crate) fn insert_actor(&mut self, at: usize)
+        requires g_inv(*old(self)), at <= old(self).seq_index@.len(),
+        ensures g_inv(*final(self)), slotted(*old(self), *final(self), at as int),
+    {
+        hide(g_edges); hide(g_index); hide(g_hash); hide(g_meta); hide(g_heads);
+        let ghost g0 = *self; let ghost n = self.hashes@.len() as int;
+        proof { reveal(g_edges); assert forall|i: int| 0 <= i < n implies #[trigger] self.actors@[i] < self.seq_index@.len() by { reveal(g_index); } }
+        assert(self.seq_index.len() == g0.seq_index@.len());
+        // CHANGE [G3]: `ActorRefs::shift_actors` is a loop.
+        let mut i: usize = 0;
+        while i < self.actors.len()
+            invariant 0 <= i <= n, n == g0.actors@.len(), self.actors@.len() == n, *self == (ChangeGraph { actors: self.actors, ..g0 }), g0.seq_index@.len() <= usize::MAX,
+                forall|k: int| 0 <= k < n ==> #[trigger] g0.actors@[k] < g0.seq_index@.len(),
+                forall|k: int| 0 <= k < i ==> #[trigger] self.actors@[k] == sh(g0.actors@[k] as int, at as int),
+                forall|k: int| i <= k < n ==> #[trigger] self.actors@[k] == g0.actors@[k],
+            decreases n - i
+        {
+            let a = self.actors[i];
+            assert(g0.actors@[i as int] < g0.seq_index@.len());
+            if a >= at { self.actors.set(i, a + 1); }
+            i += 1;
+        }
+
+        // CHANGE [G3]: `for clock in self.clock_cache.values_mut()` -> each cached clock is taken out, shifted and put back.
+        let mut cache: HashMap<NodeIdx, SeqClock> = HashMap::new();
+        let ghost m0 = g0.clock_cache@;
+        let mut k: usize = 0;
+        while k < self.hashes.len()
+            invariant 0 <= k <= n, n == self.hashes@.len(), n <= u32::MAX, at <= g0.seq_index@.len(), g_cache(tb(g0), m0),
+                *self == (ChangeGraph { actors: self.actors, clock_cache: self.clock_cache, ..g0 }), m0 == g0.clock_cache@,
+                forall|q: u32| #[trigger] cache@.contains_key(q) <==> q < k && m0.contains_key(q),
+                forall|q: u32| #[trigger] cache@.contains_key(q) ==> clock_slotted(m0[q], cache@[q], at as int),
+                forall|q: u32| #[trigger] self.clock_cache@.contains_key(q) <==> q >= k && m0.contains_key(q),
+                forall|q: u32| #[trigger] self.clock_cache@.contains_key(q) ==> self.clock_cache@[q] == m0[q],
+            decreases n - k
+        {
+            let key = k as u32;
+            assert(self.clock_cache@.contains_key(key) <==> m0.contains_key(key));
+            if let Some(clock) = self.clock_cache.remove(&key) {
+                let mut clock = clock;
+                assert(clk(tb(g0), m0[key], ancs(tb(g0).p, one(key as int))));
+                clock.shift_actor(at);
+                cache.insert(key, clock);
+            }
+            k += 1;
+        }
+        // CHANGE [G2]: the loop over `fragments` is dropped with that field.
+        self.clock_cache = cache;
+        self.fragment_top.shift_actor(at);
+        self.seq_index.insert(at, Vec::new());
+        proof {
+            let h = *self; let p = at as int;
+            assert(slotted(g0, h, p)) by { assert(self.seq_index@ == g0.seq_index@.insert(p, self.seq_index@[p])); }
+            lemma_slotted_pars(g0, h, p); lemma_slotted_edges(g0, h, p); lemma_slotted_hash(g0, h, p); lemma_slotted_index(g0, h, p);
+            assert forall|i: int| 0 <= i < n implies #[trigger] g_dep(h, i, hdeps(h.hashes@[i]).len() as int) by { assert(g_dep(g0, i, hdeps(g0.hashes@[i]).len() as int)); assert(par(h, i) == par(g0, i)); }
+            assert(g_cache(tb(h), h.clock_cache@)) by {
+                assert forall|q: u32| #[trigger] h.clock_cache@.contains_key(q) implies q < n && clk(tb(h), h.clock_cache@[q], ancs(tb(h).p, one(q as int))) by {
+                    assert(m0.contains_key(q)); assert(clk(tb(g0), m0[q], ancs(tb(g0).p, one(q as int))));
+                    lemma_clk_slot(g0, h, p, m0[q], h.clock_cache@[q], ancs(tb(g0).p, one(q as int)));
+                }
+            }
+            assert(ck_ok(h.fragment_top, h.seq_index@.len())) by { let c = g0.fragment_top.0@; assert forall|a: int| 0 <= a < h.seq_index@.len() implies #[trigger] h.fragment_top.0@[a] != Some(0u32) by { if a < p { assert(c[a] != Some(0u32)); } else if a > p { assert(c[a - 1] != Some(0u32)); } } }
+        }
+    }
+
+    pub(crate) fn seq_for_actor(&self, actor: usize) -> (r: u64)
+        requires actor < self.seq_index@.len(), ensures r == self.seq_index@[actor as int]@.len(),
+    {
+        // CHANGE [G5]: `get(actor).map(..).unwrap_or(0)`; the index is always valid (required).
+        self.seq_index[actor].len() as u64
+    }
+    pub(crate) fn is_empty(&self) -> (r: bool)
+        requires g_inv(*self), ensures r == (self.hashes@.len() == 0),
+    {
+        self.actors.is_empty()
+    }
+}
+// a chained change whose dependencies are stored has its actor's previous change stored
+pub proof fn lemma_prev_stored(g: ChangeGraph, h: ChangeHash)
+    requires g_inv(g), M::wf(gdeps(), N()), chain_ok(h), hseq(h) > 1, forall|d: ChangeHash| hdeps(h).contains(d) ==> g.hashes@.contains(d),
+    ensures exists|i: int| 0 <= i < g.hashes@.len() && #[trigger] hactor(g.hashes@[i]) == hactor(h) && hseq(g.hashes@[i]) == hseq(h) - 1 && M::closure(gdeps(), N(), vset(hdeps(h))).contains(rank(g.hashes@[i])),
+{
+    let p = choose|p: ChangeHash| #[trigger] hactor(p) == hactor(h) && hseq(p) == hseq(h) - 1 && M::closure(gdeps(), N(), vset(hdeps(h))).contains(rank(p));
+    lemma_g_closed(g);
+    assert(vset(hdeps(h)).subset_of(cg_doc(g))) by {
+        assert forall|x: int| vset(hdeps(h)).contains(x) implies cg_doc(g).contains(x) by { let k = choose|k: int| 0 <= k < hdeps(h).len() && rank(#[trigger] hdeps(h)[k]) == x; assert(hdeps(h).contains(hdeps(h)[k])); }
+    }
+    lemma_reach_sub(gdeps(), vset(hdeps(h)), N() as nat, cg_doc(g));
+    assert(cg_doc(g).contains(rank(p)));
+    let i = choose|i: int| 0 <= i < g.hashes@.len() && g.hashes@[i] == p;
+    assert(hactor(g.hashes@[i]) == hactor(h));
+}
+// two stored changes with the same actor and number are the same change
+pub proof fn lemma_same_seq(g: ChangeGraph, i: int, j: int)
+    requires g_inv(g), 0 <= i < g.hashes@.len(), 0 <= j < g.hashes@.len(), hactor(g.hashes@[i]) == hactor(g.hashes@[j]), hseq(g.hashes@[i]) == hseq(g.hashes@[j]), ensures i == j,
+{
+    assert(g.actors@[i] == g.actors@[j]); assert(g.seq@[i] == hseq(g.hashes@[i])); assert(g.seq@[j] == hseq(g.hashes@[j]));
+    assert(g.actors@[i] < g.seq_index@.len());
+    assert(g.seq_index@[g.actors@[i] as int]@[g.seq@[i] - 1] == i); assert(g.seq_index@[g.actors@[j] as int]@[g.seq@[j] - 1] == j);
+}
+proof fn lemma_linear_at(g: ChangeGraph, i: int, j: int)
+    requires g_inv(g), M::wf(gdeps(), N()), chained(cg_doc(g)), 0 <= i < g.hashes@.len(), 0 <= j < g.hashes@.len(),
+        hactor(g.hashes@[i]) == hactor(g.hashes@[j]), hseq(g.hashes@[i]) < hseq(g.hashes@[j]),
+    ensures M::closure(gdeps(), N(), ISet::empty().insert(rank(g.hashes@[j]))).contains(rank(g.hashes@[i])),
+    decreases hseq(g.hashes@[j]),
+{
+    reveal(chained);
+    let x = g.hashes@[i]; let y = g.hashes@[j]; let d = gdeps(); let n = N();
+    assert(g.hashes@.contains(y)); assert(cg_doc(g).contains(rank(y))); assert(chain_ok(y));
+    assert forall|e: ChangeHash| hdeps(y).contains(e) implies g.hashes@.contains(e) by { lemma_par_dep(g, j, e); }
+    assert(hseq(x) >= 1) by { assert(g.hashes@.contains(x)); assert(cg_doc(g).contains(rank(x))); assert(chain_ok(x)); }
+    lemma_prev_stored(g, y);
+    let m = choose|m: int| 0 <= m < g.hashes@.len() && #[trigger] hactor(g.hashes@[m]) == hactor(y) && hseq(g.hashes@[m]) == hseq(y) - 1 && M::closure(d, n, vset(hdeps(y))).contains(rank(g.hashes@[m]));
+    let p = g.hashes@[m]; let cy = M::closure(d, n, ISet::empty().insert(rank(y)));
+    assert(M::bounded(ISet::<int>::empty().insert(rank(y)), n));
+    lemma_closure_closed(d, n, ISet::empty().insert(rank(y)));
+    assert(vset(hdeps(y)).subset_of(cy)) by { assert(cy.contains(rank(y))); assert(d(rank(y)) == vset(hdeps(y))); }
+    lemma_reach_sub(d, vset(hdeps(y)), n as nat, cy);
+    assert(cy.contains(rank(p)));
+    if hseq(x) == hseq(p) { lemma_same_seq(g, i, m); } else {
+        lemma_linear_at(g, i, m);
+        lemma_reach_sub(d, ISet::empty().insert(rank(p)), n as nat, cy);
+    }
+}
+pub proof fn lemma_linear(g: ChangeGraph) requires g_inv(g), M::wf(gdeps(), N()), chained(cg_doc(g)), ensures actors_linear(cg_doc(g)), {
+    reveal(actors_linear);
+    assert forall|x: ChangeHash, y: ChangeHash| #![trigger rank(x), rank(y)]
+        cg_doc(g).contains(rank(x)) && cg_doc(g).contains(rank(y)) && hactor(x) == hactor(y) && hseq(x) < hseq(y)
+            implies M::closure(gdeps(), N(), ISet::empty().insert(rank(y))).contains(rank(x)) by {
+        let i = choose|i: int| 0 <= i < g.hashes@.len() && g.hashes@[i] == x; let j = choose|j: int| 0 <= j < g.hashes@.len() && g.hashes@[j] == y;
+        lemma_linear_at(g, i, j);
+    }
+}
+// the heads after one more change
+pub proof fn lemma_head_push(g: ChangeGraph, h: ChangeHash, x: ChangeHash)
+    requires g_inv(g), !g.hashes@.contains(h), forall|d: ChangeHash| hdeps(h).contains(d) ==> g.hashes@.contains(d),
+    ensures is_head(g.hashes@.push(h), x) <==> x == h || (is_head(g.hashes@, x) && !hdeps(h).contains(x)),
+{
+    let hs0 = g.hashes@; let hs = hs0.push(h); let n = hs0.len() as int;
+    assert forall|i: int| 0 <= i < n implies !hdeps(#[trigger] hs0[i]).contains(h) by { if hdeps(hs0[i]).contains(h) { lemma_par_dep(g, i, h); } }
+    lemma_push_has(hs0, h, x); assert(hs[n] == h);
+    if x == h { assert forall|i: int| 0 <= i < hs.len() implies !hdeps(#[trigger] hs[i]).contains(x) by { if i < n { assert(hs[i] == hs0[i]); } } }
+    else {
+        if is_head(hs0, x) && !hdeps(h).contains(x) { assert forall|i: int| 0 <= i < hs.len() implies !hdeps(#[trigger] hs[i]).contains(x) by { if i < n { assert(hs[i] == hs0[i]); } } }
+        if is_head(hs, x) { assert forall|i: int| 0 <= i < n implies !hdeps(#[trigger] hs0[i]).contains(x) by { assert(hs[i] == hs0[i]); } }
+    }
+}
+// CAPACITY, a condition on receiving: the graph numbers changes and edges with 32 bits and does not check for overflow, so
+// the changes of the document, the queue and the message together must be fewer than 2^32 - 1, and so must their dependencies.
+#[verifier::opaque]
+pub open spec fn cap(s: ISet<int>) -> bool {
+    forall|hs: Seq<ChangeHash>| #![trigger vset(hs)] hs.no_duplicates() && vset(hs).subset_of(s) ==> hs.len() < u32::MAX && total(hs) < u32::MAX
+}
+pub proof fn lemma_cap_sub(s: ISet<int>, t: ISet<int>) requires cap(t), s.subset_of(t), ensures cap(s), {
+    reveal(cap);
+    assert forall|hs: Seq<ChangeHash>| #![trigger vset(hs)] hs.no_duplicates() && vset(hs).subset_of(s) implies hs.len() < u32::MAX && total(hs) < u32::MAX by { assert(vset(hs).subset_of(t)); }
+}
+pub proof fn lemma_cap(g: ChangeGraph, c: Change, s: ISet<int>)
+    requires g_inv(g), cap(s), change_ok(c), !g.hashes@.contains(c.hash), cg_doc(g).subset_of(s), s.contains(rank(c.hash)), ensures n_ok(g, c),
+{
+    reveal(cap);
+    let hs = g.hashes@.push(c.hash);
+    lemma_total(g); assert(hs.drop_last() =~= g.hashes@); assert(total(hs) == total(g.hashes@) + c.dependencies@.len());
+    assert(hs.no_duplicates()) by {
+        assert forall|i: int, j: int| 0 <= i < hs.len() && 0 <= j < hs.len() && i != j implies hs[i] != hs[j] by {
+            if i < g.hashes@.len() { assert(g.hashes@[i] == hs[i]); assert(g.hashes@.contains(hs[i])); assert(g.nodes_by_hash@[g.hashes@[i]] == i); }
+            if j < g.hashes@.len() { assert(g.hashes@[j] == hs[j]); assert(g.hashes@.contains(hs[j])); assert(g.nodes_by_hash@[g.hashes@[j]] == j); }
+        }
+    }
+    lemma_vset_push(g.hashes@, c.hash);
+    assert(vset(hs).subset_of(s));
+}
+// Edges in all = dependencies of all stored changes together
+pub open spec fn total(hs: Seq<ChangeHash>) -> nat decreases hs.len() { if hs.len() == 0 { 0 } else { total(hs.drop_last()) + hdeps(hs.last()).len() } }
+pub proof fn lemma_total(g: ChangeGraph) requires g_inv(g), ensures g.edges@.len() == total(g.hashes@), {
+    lemma_total_at(g, g.hashes@.len() as int); assert(g.hashes@.take(g.hashes@.len() as int) =~= g.hashes@);
+}
+proof fn lemma_total_at(g: ChangeGraph, i: int) requires g_inv(g), 0 <= i <= g.hashes@.len(), ensures g.ends@[i] == total(g.hashes@.take(i)), decreases i, {
+    if i > 0 {
+        lemma_total_at(g, i - 1);
+        assert(g.hashes@.take(i).drop_last() =~= g.hashes@.take(i - 1));
+        assert(g_dep(g, i - 1, hdeps(g.hashes@[i - 1]).len() as int));
+        assert(0 <= g.ends@[i - 1] <= g.ends@[i]);
+    }
 }
 } // verus!

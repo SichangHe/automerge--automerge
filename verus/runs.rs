@@ -29,15 +29,16 @@ pub open spec fn cfg_d(c: Cfg) -> M::Deps { a_deps(c.a[0]) }
 pub open spec fn cfg_n(c: Cfg) -> int { a_n(c.a[0]) }
 
 pub open spec fn gen_rel(c: Cfg, c2: Cfg, who: int, s1: State, r: Option<Message>) -> bool {
-    // a_small and a_linear are hypotheses of generate_sync_message: below 0x0CCC_CCCC changes, and in this document each
-    // actor's later changes depend on its earlier ones (not checked by the real code; see conform.rs)
-    a_small(c.a[who]) && a_linear(c.a[who]) && gen_post(c.a[who], c.s[who], s1, r)
+    // a_small is a hypothesis of generate_sync_message: below 0x0CCC_CCCC changes (not checked by the real code). That every
+    // change depends on its actor's previous one is part of cfg_wf (conform.rs, a_wf)
+    a_small(c.a[who]) && gen_post(c.a[who], c.s[who], s1, r)
     && c2.a == c.a && c2.s == c.s.update(who, s1)
     && c2.net == (match r { Some(m) => c.net.update(who, c.net[who].insert(abs_msg(m))), None => c.net })
 }
 pub open spec fn step_gen(c: Cfg, c2: Cfg, who: int) -> bool { exists|s1: State, r: Option<Message>| gen_rel(c, c2, who, s1, r) }
 pub open spec fn recv_core(c: Cfg, c2: Cfg, who: int, keep: bool, msg: Message, a1: Automerge, s1: State) -> bool {
-    c.net[1 - who].contains(abs_msg(msg))
+    // a_fits is a hypothesis of receive_sync_message: 32-bit numbering suffices (not checked by the real code)
+    c.net[1 - who].contains(abs_msg(msg)) && a_fits(c.a[who], msg)
     && recv_post(c.a[who], c.s[who], msg, a1, s1, Result::<(), AutomergeError>::Ok(()))
     && c2.a == c.a.update(who, a1) && c2.s == c.s.update(who, s1)
     && c2.net == (if keep { c.net } else { c.net.update(1 - who, c.net[1 - who].remove(abs_msg(msg))) })
@@ -62,6 +63,8 @@ pub open spec fn drop_rel(c: Cfg, c2: Cfg, who: int, m: M::Msg) -> bool {
 }
 pub open spec fn step_drop(c: Cfg, c2: Cfg, who: int) -> bool { exists|m: M::Msg| drop_rel(c, c2, who, m) }
 // TRUSTED: a local edit adds one change `ch` to the document, as the model's Edit step does (no code is verified here).
+// `a_wf(a1)` includes that no queued change has the actor and number of the new one. If two copies of a document edit
+// under one actor id, that can fail, and a later receive panics in `add_change`.
 pub open spec fn edit_rel(c: Cfg, c2: Cfg, who: int, a1: Automerge, ch: int) -> bool {
     M::guard(cfg_d(c), cfg_n(c), abs_cfg(c), M::Step::Edit { who, c: ch })
     && a_wf(a1) && a_deps(a1) == a_deps(c.a[who]) && a_n(a1) == a_n(c.a[who])
@@ -285,11 +288,12 @@ pub proof fn lemma_gen_model(c: Cfg, c2: Cfg, who: int, r: Option<Message>)
     match r {
         Some(m) => {
             M::lemma_gens_props(d, n, p, bloom, fake, send);
-            assert(send.subset_of(a_doc(a)) || true);
+            assert(send.subset_of(a_doc(a))) by { if !isdoc { lemma_hts_subset(d, n, a_doc(a), if p.their_have is Some { p.their_have->Some_0 } else { Seq::empty() }, ISet::empty()); } }
             assert(g.1 == Some(abs_msg(m)));
             assert forall|a2: Automerge| a_n(a2) == n implies msg_wf(m, a2) by {
                 assert(M::bounded(chunk_set(m.changes), a_n(a2)));
                 assert(m.have@.len() <= 1);
+                assert(chained(chunk_set(m.changes))) by { reveal(chained); assert(chunk_set(m.changes).subset_of(a_doc(a))); }
             }
         }
         None => {}

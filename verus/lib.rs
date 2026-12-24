@@ -7,6 +7,7 @@ pub mod conform;
 pub mod runs;
 pub mod graph;
 pub mod staging;
+pub mod apply;
 pub mod doc;
 pub mod hts;
 pub mod recverr;

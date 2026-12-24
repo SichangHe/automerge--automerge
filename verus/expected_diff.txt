@@ -4,7 +4,7 @@
 @@ -1 +1,12 @@
 -fn generate_sync_message(&self, sync_state: &mut State) -> Option<Message> {
 +pub fn generate_sync_message(&self, sync_state: &mut State) -> (r: Option<Message>)
-+requires a_wf(*self), a_small(*self), a_linear(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
++requires a_wf(*self), a_small(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
 +ensures gen_post(*self, *old(sync_state), *final(sync_state), r),
 +// the flag SYNC_RESET is set only when needs_reset and the peer supports it
 +(!old(sync_state).needs_reset || !st_sr(*old(sync_state))) ==> out_wf(r),
@@ -193,7 +193,7 @@
 @@ -5 +5,4 @@
 -) -> Result<(), AutomergeError> {
 +) -> (r: Result<(), AutomergeError>)
-+requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), !old(sync_state).read_only,
++requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
 +ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
 +{
 === Automerge::receive_sync_message_inner
@@ -202,7 +202,7 @@
 @@ -6 +6,9 @@
 -) -> Result<(), AutomergeError> {
 +) -> (r: Result<(), AutomergeError>)
-+requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), !old(sync_state).read_only,
++requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
 +ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
 +{
 +let ghost a0 = *self;
@@ -270,7 +270,7 @@
 -.unique()
 -.sorted()
 -.collect::<Vec<_>>();
-+// CHANGE [C9]: itertools chain/unique/sorted -> union_sorted (trusted T13).
++// CHANGE [C9]: itertools chain/unique/sorted -> union_sorted (proved).
 +sync_state.shared_heads = union_sorted(&sync_state.shared_heads, &known_heads);
 @@ -68,0 +79,43 @@
 +proof {
@@ -322,11 +322,11 @@
 @@ -1 +1,6 @@
 -fn make_bloom_filter(&self, last_sync: Vec<ChangeHash>) -> Have {
 +fn make_bloom_filter(&self, last_sync: Vec<ChangeHash>) -> (r: Have)
-+requires a_wf(*self), vset(last_sync@).subset_of(a_doc(*self)), a_small(*self), a_linear(*self),
++requires a_wf(*self), vset(last_sync@).subset_of(a_doc(*self)), a_small(*self),
 +ensures r.last_sync@ == last_sync@, bloom_ok(r.bloom),
 +a_doc(*self).difference(M::closure(a_deps(*self), a_n(*self), vset(last_sync@))).subset_of(bloom_set(r.bloom)),
 +{
-+proof { reveal(a_fields); }
++proof { reveal(a_fields); lemma_a_linear(*self); }
 @@ -3,0 +9 @@
 +bloom: BloomFilter::from_hashes(&hashes),
 @@ -5 +10,0 @@
@@ -338,7 +338,7 @@
 -pub(crate) fn reset(our_heads: Vec<ChangeHash>) -> Message {
 +pub(crate) fn reset(our_heads: Vec<ChangeHash>) -> (r: Message)
 +ensures r.heads@ == our_heads@, r.need@.len() == 0, r.have@.len() == 1, r.have@[0].last_sync@.len() == 0,
-+bloom_ok(r.have@[0].bloom), bloom_set(r.have@[0].bloom) == ISet::<int>::empty(), chunk_set(r.changes) == ISet::<int>::empty(), chunks_ok(r.changes),
++bloom_ok(r.have@[0].bloom), bloom_set(r.have@[0].bloom) == ISet::<int>::empty(), chunk_set(r.changes) == ISet::<int>::empty(), chunks_ok(r.changes), whole(flat(r.changes.0@)),
 +r.flags is Some && r.flags->Some_0.0 == 4u8,
 +{
 @@ -9,0 +14 @@
@@ -634,13 +634,13 @@
 -if have.is_empty() {
 -Ok(need)
 +pub fn get_hashes_to_send(&self, have: &[Have], need: &[ChangeHash]) -> (r: Result<Vec<ChangeHash>, AutomergeError>)
-+requires a_wf(*self), a_linear(*self), haves_ok(have@),
++requires a_wf(*self), haves_ok(have@),
 +forall|k: int, x: ChangeHash| 0 <= k < have@.len() && have@[k].last_sync@.contains(x) ==> a_doc(*self).contains(rank(x)),
 +ensures r is Ok,
 +r is Ok ==> vset(r->Ok_0@) == M::hashes_to_send(a_deps(*self), a_n(*self), a_doc(*self), abs_haves(have@), vset(need@)),
 +{
 +let g = self;
-+proof { lemma_a_graph(*g); }
++proof { lemma_a_graph(*g); lemma_a_linear(*g); }
 +// need filtered by has_change
 +let mut need2: Vec<ChangeHash> = Vec::new();
 +let mut i: usize = 0;
@@ -1142,7 +1142,7 @@
 @@ -1 +1,4 @@
 -pub fn empty() -> Self {
 +pub fn empty() -> (r: ChunkList)
-+ensures chunk_set(r) == ISet::<int>::empty(), chunks_ok(r),
++ensures chunk_set(r) == ISet::<int>::empty(), chunks_ok(r), whole(flat(r.0@)),
 +{
 +proof { lemma_bytes_empty(); }
 === ChunkList::is_empty
@@ -1282,7 +1282,7 @@
 @@ -1 +1,4 @@
 -pub(super) fn new_v2<'b>(data: Vec<u8>, hashes: Cow<'b, [ChangeHash]>) -> MessageBuilder<'b> {
 +pub fn new_v2(data: Vec<u8>, hashes: Vec<ChangeHash>) -> (r: MessageBuilder)
-+requires bytes_set(data@) == vset(hashes@),
++requires bytes_set(data@) == vset(hashes@), whole(data@),
 +ensures mb_new(r, vset(hashes@)), data@.len() == 0 ==> r.changes@.len() == 0,
 +{
 @@ -2,0 +6 @@
@@ -1655,11 +1655,12 @@
 +},
 +{
 +let ghost g0 = *self;
-@@ -8 +22,2 @@
+@@ -8 +22,3 @@
 -if self.nodes_by_hash.contains_key(&hash) {
++// CHANGE [G5]: `nodes_by_hash.contains_key` -> `has_change`, the same test.
 +if self.has_change(&hash) {
 +proof { lemma_present_deps(g0, *change); }
-@@ -11,2 +26,10 @@
+@@ -11,2 +27,10 @@
 -for h in change.deps().iter() {
 -if !self.nodes_by_hash.contains_key(h) {
 +// CHANGE [G3]: `for h in change.deps().iter()` -> while loop, here and below.
@@ -1672,17 +1673,17 @@
 +let h = &deps[i];
 +if !self.has_change(h) {
 +assert(change.dependencies@.contains(deps@[i as int]));
-@@ -14,0 +38 @@
+@@ -14,0 +39 @@
 +i += 1;
-@@ -16,3 +40,2 @@
+@@ -16,3 +41,2 @@
 -let node_idx = NodeIdx(self.hashes.len() as u32);
 -self.add_nodes([(change, actor)].into_iter());
 -self.max_op = std::cmp::max(self.max_op, change.max_op() as u32);
 +let node_idx = self.hashes.len() as u32;
 +self.add_nodes(change, actor);
-@@ -20 +42,0 @@
+@@ -20 +43,0 @@
 -debug_assert!(!self.nodes_by_hash.contains_key(&hash));
-@@ -23,3 +45,5 @@
+@@ -23,3 +46,5 @@
 -if let Some(author) = change.author() {
 -assert!(change.seq() == 1);
 -authors.assign_author(author.into_owned(), actor)
@@ -1691,7 +1692,7 @@
 +proof {
 +self.ends@ = self.ends@.push(self.ends@.last());
 +lemma_grown(g0, *self, *change, actor);
-@@ -27,5 +51,13 @@
+@@ -27,5 +52,13 @@
 -assert!(actor < self.seq_index.len());
 -assert_eq!(self.seq_index[actor].len() + 1, change.seq() as usize);
 -self.seq_index.as_mut_slice()[actor].push(node_idx);
@@ -1710,7 +1711,7 @@
 +assert(g0.hashes@.contains(deps@[i as int]));
 +let j = choose|j: int| 0 <= j < g0.hashes@.len() && g0.hashes@[j] == deps@[i as int];
 +assert(self.hashes@[j] == *parent_hash); assert(self.nodes_by_hash@.contains_key(self.hashes@[j]));
-@@ -33 +65,7 @@
+@@ -33 +66,7 @@
 -if (node_idx + 1).0.is_multiple_of(CACHE_STEP) {
 +self.add_parent(node_idx, parent_hash, Ghost(i as int));
 +i += 1;
@@ -1719,7 +1720,7 @@
 +let ghost g2 = *self;
 +// CHANGE [G5]: `(node_idx + 1).0.is_multiple_of(CACHE_STEP)`
 +if (node_idx + 1) % CACHE_STEP == 0 {
-@@ -36 +74,4 @@
+@@ -36 +75,4 @@
 -self.cache_fragment(node_idx);
 +// CHANGE [G2]: `self.cache_fragment(node_idx)` dropped: it writes only the dropped fields.
 +proof {
@@ -2435,3 +2436,1068 @@
 +let known = self.known_of(heads);
 +self.change_graph.remove_ancestors(changes, known.as_slice());
 +proof { assert(vset(known@).intersect(a_doc(*self)) =~= vset(heads@).intersect(a_doc(*self))); }
+=== ChangeGraph::seq_for_actor
+--- original change_graph.rs seq_for_actor
++++ verus/graph.rs seq_for_actor
+@@ -1,5 +1,5 @@
+-pub(crate) fn seq_for_actor(&self, actor: usize) -> u64 {
+-self.seq_index
+-.get(actor)
+-.map(|v| v.len() as u64)
+-.unwrap_or(0)
++pub(crate) fn seq_for_actor(&self, actor: usize) -> (r: u64)
++requires actor < self.seq_index@.len(), ensures r == self.seq_index@[actor as int]@.len(),
++{
++// CHANGE [G5]: `get(actor).map(..).unwrap_or(0)`; the index is always valid (required).
++self.seq_index[actor].len() as u64
+=== ChangeGraph::is_empty
+--- original change_graph.rs is_empty
++++ verus/graph.rs is_empty
+@@ -1 +1,3 @@
+-pub(crate) fn is_empty(&self) -> bool {
++pub(crate) fn is_empty(&self) -> (r: bool)
++requires g_inv(*self), ensures r == (self.hashes@.len() == 0),
++{
+=== ChangeGraph::insert_actor
+--- original change_graph.rs insert_actor
++++ verus/graph.rs insert_actor
+@@ -1,4 +1,21 @@
+-pub(crate) fn insert_actor(&mut self, shift: &ActorShift) {
+-self.actors.shift_actors(shift);
+-for clock in self.clock_cache.values_mut() {
+-clock.shift_actor(shift)
++pub(crate) fn insert_actor(&mut self, at: usize)
++requires g_inv(*old(self)), at <= old(self).seq_index@.len(),
++ensures g_inv(*final(self)), slotted(*old(self), *final(self), at as int),
++{
++hide(g_edges); hide(g_index); hide(g_hash); hide(g_meta); hide(g_heads);
++let ghost g0 = *self; let ghost n = self.hashes@.len() as int;
++proof { reveal(g_edges); assert forall|i: int| 0 <= i < n implies #[trigger] self.actors@[i] < self.seq_index@.len() by { reveal(g_index); } }
++assert(self.seq_index.len() == g0.seq_index@.len());
++// CHANGE [G3]: `ActorRefs::shift_actors` is a loop.
++let mut i: usize = 0;
++while i < self.actors.len()
++invariant 0 <= i <= n, n == g0.actors@.len(), self.actors@.len() == n, *self == (ChangeGraph { actors: self.actors, ..g0 }), g0.seq_index@.len() <= usize::MAX,
++forall|k: int| 0 <= k < n ==> #[trigger] g0.actors@[k] < g0.seq_index@.len(),
++forall|k: int| 0 <= k < i ==> #[trigger] self.actors@[k] == sh(g0.actors@[k] as int, at as int),
++forall|k: int| i <= k < n ==> #[trigger] self.actors@[k] == g0.actors@[k],
++decreases n - i
++{
++let a = self.actors[i];
++assert(g0.actors@[i as int] < g0.seq_index@.len());
++if a >= at { self.actors.set(i, a + 1); }
++i += 1;
+@@ -6,2 +23,20 @@
+-for f in &mut self.fragments {
+-f.clock.shift_actor(shift)
++// CHANGE [G3]: `for clock in self.clock_cache.values_mut()` -> each cached clock is taken out, shifted and put back.
++let mut cache: HashMap<NodeIdx, SeqClock> = HashMap::new();
++let ghost m0 = g0.clock_cache@;
++let mut k: usize = 0;
++while k < self.hashes.len()
++invariant 0 <= k <= n, n == self.hashes@.len(), n <= u32::MAX, at <= g0.seq_index@.len(), g_cache(tb(g0), m0),
++*self == (ChangeGraph { actors: self.actors, clock_cache: self.clock_cache, ..g0 }), m0 == g0.clock_cache@,
++forall|q: u32| #[trigger] cache@.contains_key(q) <==> q < k && m0.contains_key(q),
++forall|q: u32| #[trigger] cache@.contains_key(q) ==> clock_slotted(m0[q], cache@[q], at as int),
++forall|q: u32| #[trigger] self.clock_cache@.contains_key(q) <==> q >= k && m0.contains_key(q),
++forall|q: u32| #[trigger] self.clock_cache@.contains_key(q) ==> self.clock_cache@[q] == m0[q],
++decreases n - k
++{
++let key = k as u32;
++assert(self.clock_cache@.contains_key(key) <==> m0.contains_key(key));
++if let Some(clock) = self.clock_cache.remove(&key) {
++let mut clock = clock;
++assert(clk(tb(g0), m0[key], ancs(tb(g0).p, one(key as int))));
++clock.shift_actor(at);
++cache.insert(key, clock);
+@@ -9,2 +44 @@
+-self.fragment_top.shift_actor(shift);
+-self.seq_index.insert(shift, vec![]);
++k += 1;
+@@ -11,0 +46,18 @@
++// CHANGE [G2]: the loop over `fragments` is dropped with that field.
++self.clock_cache = cache;
++self.fragment_top.shift_actor(at);
++self.seq_index.insert(at, Vec::new());
++proof {
++let h = *self; let p = at as int;
++assert(slotted(g0, h, p)) by { assert(self.seq_index@ == g0.seq_index@.insert(p, self.seq_index@[p])); }
++lemma_slotted_pars(g0, h, p); lemma_slotted_edges(g0, h, p); lemma_slotted_hash(g0, h, p); lemma_slotted_index(g0, h, p);
++assert forall|i: int| 0 <= i < n implies #[trigger] g_dep(h, i, hdeps(h.hashes@[i]).len() as int) by { assert(g_dep(g0, i, hdeps(g0.hashes@[i]).len() as int)); assert(par(h, i) == par(g0, i)); }
++assert(g_cache(tb(h), h.clock_cache@)) by {
++assert forall|q: u32| #[trigger] h.clock_cache@.contains_key(q) implies q < n && clk(tb(h), h.clock_cache@[q], ancs(tb(h).p, one(q as int))) by {
++assert(m0.contains_key(q)); assert(clk(tb(g0), m0[q], ancs(tb(g0).p, one(q as int))));
++lemma_clk_slot(g0, h, p, m0[q], h.clock_cache@[q], ancs(tb(g0).p, one(q as int)));
++}
++}
++assert(ck_ok(h.fragment_top, h.seq_index@.len())) by { let c = g0.fragment_top.0@; assert forall|a: int| 0 <= a < h.seq_index@.len() implies #[trigger] h.fragment_top.0@[a] != Some(0u32) by { if a < p { assert(c[a] != Some(0u32)); } else if a > p { assert(c[a - 1] != Some(0u32)); } } }
++}
++}
+=== SeqClock::shift_actor
+--- original clock.rs shift_actor
++++ verus/graph.rs shift_actor
+@@ -1,2 +1,4 @@
+-pub(crate) fn shift_actor(&mut self, shift: &ActorShift) {
+-self.0.insert(shift, None)
++pub(crate) fn shift_actor(&mut self, at: usize)
++requires at <= old(self).0@.len(), ensures clock_slotted(*old(self), *final(self), at as int),
++{
++self.0.insert(at, None)
+=== ChangeBatch::new
+--- original staging.rs new
++++ verus/staging.rs new
+@@ -1 +1,3 @@
+-pub(crate) fn new() -> Self {
++pub(crate) fn new() -> (r: Self)
++ensures batch_ok(r), r.changes@.len() == 0,
++{
+@@ -5 +6,0 @@
+-incoming_actor_seqs: HashSet::new(),
+=== ChangeBatch::push
+--- original staging.rs push
++++ verus/staging.rs push
+@@ -1 +1,6 @@
+-pub(crate) fn push(&mut self, change: Change) -> Result<(), AutomergeError> {
++pub(crate) fn push(&mut self, change: Change) -> (r: Result<(), AutomergeError>)
++requires batch_ok(*old(self)), change_ok(change),
++ensures batch_ok(*final(self)),
++r is Ok ==> forall|h: ChangeHash| #[trigger] has_hash(final(self).changes@, h) <==> has_hash(old(self).changes@, h) || h == chash(change),
++!has_hash(old(self).changes@, chash(change)) && !has_seq(old(self).changes@, chash(change)) ==> r is Ok && final(self).changes@ == old(self).changes@.push(change),
++{
+@@ -6,6 +11,3 @@
+-let actor_seq = (change.actor_id().clone(), change.seq());
+-if self.incoming_actor_seqs.contains(&actor_seq) {
+-return Err(AutomergeError::DuplicateSeqNumber(
+-change.seq(),
+-change.actor_id().clone(),
+-));
++// CHANGE [Q1].
++if seq_taken(&self.changes, &change) {
++return Err(AutomergeError::DuplicateSeqNumber);
+@@ -12,0 +15 @@
++let ghost b0 = *self;
+@@ -14 +16,0 @@
+-self.incoming_actor_seqs.insert(actor_seq);
+@@ -15,0 +18 @@
++proof { lemma_batch_push(b0, *self, change); assert forall|h: ChangeHash| has_hash(self.changes@, h) <==> has_hash(b0.changes@, h) || h == chash(change) by { lemma_hash_push(b0.changes@, change, h); } }
+=== StagedChanges::prepare
+--- original staging.rs prepare
++++ verus/staging.rs prepare
+@@ -1,2 +1,5 @@
+-pub(crate) fn prepare(&self, applied: &ChangeGraph) -> PreparedChanges<'_> {
+-Preparation::new(self, applied).run()
++pub(crate) fn prepare(&self, applied: &ChangeGraph) -> (r: PreparedChanges)
++requires staged_ok(*self), g_inv(*applied), forall|i: int| 0 <= i < self.changes@.len() ==> !cg_doc(*applied).contains(rank(chash(#[trigger] self.changes@[i]))),
++ensures ordered_ok(self.changes@, cg_doc(*applied), r.ordered@), maximal(self.changes@, cg_doc(*applied), r.ordered@),
++{
++Preparation::new(self, applied).run(Ghost(cg_doc(*applied)))
+=== StagedChanges::is_empty
+--- original staging.rs is_empty
++++ verus/staging.rs is_empty
+@@ -1 +1,3 @@
+-pub(crate) fn is_empty(&self) -> bool {
++pub(crate) fn is_empty(&self) -> (r: bool)
++ensures r == (self.changes@.len() == 0),
++{
+=== StagedChanges::remove_actor_branch_from
+--- original staging.rs remove_actor_branch_from
++++ verus/staging.rs remove_actor_branch_from
+@@ -1,7 +1,7 @@
+-pub(crate) fn remove_actor_branch_from(&mut self, actor: &ActorId, seq: u64) {
+-let mut removed = self
+-.changes
+-.iter()
+-.filter(|change| change.actor_id() == actor && change.seq() >= seq)
+-.map(Change::hash)
+-.collect::<HashSet<_>>();
++pub(crate) fn remove_actor_branch_from(&mut self, actor: &ActorId, seq: u64)
++requires staged_ok(*old(self)),
++ensures staged_ok(*final(self)), forall|h: ChangeHash| #[trigger] has_hash(final(self).changes@, h) ==> has_hash(old(self).changes@, h),
++{
++// CHANGE [Q3]: filter/map/collect -> loops, here and below. `to_remove` starts with the same hashes, in queue order.
++let mut removed: HashSet<ChangeHash> = HashSet::new();
++let mut to_remove: VecDeque<ChangeHash> = VecDeque::new();
+@@ -9,3 +9,9 @@
+-for change in &self.changes {
+-for dep in change.deps() {
+-dependents.entry(*dep).or_default().push(change.hash());
++let mut i: usize = 0;
++while i < self.changes.len()
++invariant 0 <= i <= self.changes@.len(), *self == *old(self),
++decreases self.changes@.len() - i
++{
++let change = &self.changes[i];
++if bytes_eq(&change.actor_id().0, &actor.0) && change.seq() >= seq {
++removed.insert(change.hash());
++to_remove.push_back(change.hash());
+@@ -12,0 +19,11 @@
++let deps = change.deps();
++let mut k: usize = 0;
++while k < deps.len()
++invariant 0 <= k <= deps@.len(),
++decreases deps@.len() - k
++{
++// CHANGE [Q4].
++let mut list = match dependents.remove(&deps[k]) { Some(v) => v, None => Vec::new() };
++list.push(change.hash());
++dependents.insert(deps[k], list);
++k += 1;
+@@ -14,2 +31,6 @@
+-let mut to_remove = removed.iter().copied().collect::<VecDeque<_>>();
+-while let Some(hash) = to_remove.pop_front() {
++i += 1;
++}
++while let Some(hash) = to_remove.pop_front()
++invariant *self == *old(self),
++decreases dependents@.len(), to_remove@.len(),
++{
+@@ -17 +38,6 @@
+-for child in children {
++let mut k: usize = 0;
++while k < children.len()
++invariant 0 <= k <= children@.len(),
++decreases children@.len() - k
++{
++let child = children[k];
+@@ -20,0 +47 @@
++k += 1;
+@@ -24,8 +51,2 @@
+-self.changes.retain(|change| {
+-if removed.contains(&change.hash()) {
+-self.hashes.remove(&change.hash());
+-self.incoming_actor_seqs
+-.remove(&(change.actor_id().clone(), change.seq()));
+-false
+-} else {
+-true
++// CHANGE [Q6].
++self.retain_not(&removed);
+@@ -33,2 +53,0 @@
+-});
+-}
+=== StagedChanges::extend
+--- original staging.rs extend
++++ verus/staging.rs extend
+@@ -1,6 +1,24 @@
+-pub(crate) fn extend(&mut self, batch: ChangeBatch) {
+-for c in batch.changes {
+-let incoming_actor_seq = (c.actor_id().clone(), c.seq());
+-debug_assert!(!self.incoming_actor_seqs.contains(&incoming_actor_seq));
+-debug_assert!(!self.hashes.contains(&c.hash()));
+-self.incoming_actor_seqs.insert(incoming_actor_seq);
++pub(crate) fn extend(&mut self, batch: ChangeBatch)
++requires staged_ok(*old(self)), batch_ok(batch),
++forall|i: int| 0 <= i < batch.changes@.len() ==> !has_hash(old(self).changes@, chash(#[trigger] batch.changes@[i])) && !has_seq(old(self).changes@, chash(batch.changes@[i])),
++ensures staged_ok(*final(self)), final(self).changes@ == old(self).changes@ + batch.changes@,
++{
++let ghost s0 = *self; let ghost add = batch.changes@;
++// CHANGE [Q3]: `for c in batch.changes` -> the changes are taken from the front one by one. CHANGE [Q1]: the two
++// debug assertions are proved instead (preconditions of lemma_batch_push).
++let mut rest = batch.changes;
++let ghost mut k: int = 0;
++while rest.len() > 0
++invariant 0 <= k <= add.len(), rest@ == add.skip(k), staged_ok(*self), self.changes@ == s0.changes@ + add.take(k), batch_ok(batch), add == batch.changes@,
++forall|i: int| 0 <= i < add.len() ==> !has_hash(s0.changes@, chash(#[trigger] add[i])) && !has_seq(s0.changes@, chash(add[i])),
++decreases rest@.len()
++{
++let c = rest.remove(0);
++let ghost s1 = *self;
++proof {
++assert(c == add[k]); assert(change_ok(add[k]));
++let v = s1.changes@; let h = chash(c);
++assert forall|i: int| 0 <= i < v.len() implies chash(#[trigger] v[i]) != h && !same_seq(chash(v[i]), h) by {
++if i < s0.changes@.len() { assert(v[i] == s0.changes@[i]); } else { assert(v[i] == add[i - s0.changes@.len()]); }
++}
++}
+@@ -8,0 +27,4 @@
++proof {
++lemma_batch_push(ChangeBatch { changes: s1.changes, hashes: s1.hashes }, ChangeBatch { changes: self.changes, hashes: self.hashes }, c);
++assert(rest@ =~= add.skip(k + 1)); assert(self.changes@ =~= s0.changes@ + add.take(k + 1));
++k = k + 1;
+@@ -10,0 +33,2 @@
++proof { assert(add.take(k) =~= add); }
++}
+=== StagedChanges::remove_completed
+--- original staging.rs remove_completed
++++ verus/staging.rs remove_completed
+@@ -1 +1,4 @@
+-pub(crate) fn remove_completed(&mut self, completed: &HashSet<ChangeHash>) {
++pub(crate) fn remove_completed(&mut self, completed: &HashSet<ChangeHash>)
++requires staged_ok(*old(self)),
++ensures staged_ok(*final(self)), forall|h: ChangeHash| #[trigger] has_hash(final(self).changes@, h) <==> has_hash(old(self).changes@, h) && !completed@.contains(h),
++{
+@@ -2,0 +6 @@
++proof { assert(completed@ =~= Set::empty()); }
+@@ -5,4 +9,4 @@
+-self.changes.retain(|change| {
+-let hash = change.hash();
+-if !completed.contains(&hash) {
+-return true;
++let ghost v0 = self.changes@;
++// CHANGE [Q6].
++self.retain_not(completed);
++proof { assert forall|h: ChangeHash| has_hash(self.changes@, h) <==> has_hash(v0, h) && !completed@.contains(h) by { } }
+@@ -10,6 +13,0 @@
+-self.hashes.remove(&hash);
+-self.incoming_actor_seqs
+-.remove(&(change.actor_id().clone(), change.seq()));
+-false
+-});
+-}
+=== PreparedChanges::changes
+--- original staging.rs changes
++++ verus/staging.rs changes
+@@ -1,2 +1,4 @@
+-pub(crate) fn changes(&self) -> &[&'staged Change] {
+-&self.ordered
++pub(crate) fn changes(&self) -> (r: &[usize])
++ensures r@ == self.ordered@,
++{
++self.ordered.as_slice()
+=== Preparation::new
+--- original staging.rs new
++++ verus/staging.rs new
+@@ -1,3 +1,12 @@
+-fn new(staged: &'staged StagedChanges, applied: &ChangeGraph) -> Self {
+-let changes = staged.iter().collect::<Vec<_>>();
+-let mut waiting = vec![0; changes.len()];
++fn new(staged: &'staged StagedChanges, applied: &ChangeGraph) -> (r: Self)
++requires staged_ok(*staged), g_inv(*applied), forall|i: int| 0 <= i < staged.changes@.len() ==> !cg_doc(*applied).contains(rank(chash(#[trigger] staged.changes@[i]))),
++ensures pre_ok(r, cg_doc(*applied)), r.changes@ == staged.changes@, r.ordered@.len() == 0,
++{
++let changes = &staged.changes;
++let ghost cs = changes@; let ghost doc = cg_doc(*applied);
++// CHANGE [Q5]: `vec![0; n]` -> loop; the capacity hints are dropped where Verus has no spec.
++let mut waiting: Vec<usize> = Vec::new();
++while waiting.len() < changes.len()
++invariant waiting@.len() <= cs.len(), cs == changes@, forall|j: int| 0 <= j < waiting@.len() ==> #[trigger] waiting@[j] == 0,
++decreases cs.len() - waiting@.len()
++{ waiting.push(0); }
+@@ -5,3 +14,24 @@
+-let mut ready = VecDeque::with_capacity(changes.len());
+-for (index, change) in changes.iter().enumerate() {
+-for dep in change.deps() {
++let mut ready: VecDeque<usize> = VecDeque::with_capacity(changes.len());
++proof { lemma_bld_start(cs, doc, waiting@, dependents@); }
++// CHANGE [Q3]: iterator `for` loops -> while loops, here and below.
++let mut index: usize = 0;
++while index < changes.len()
++invariant 0 <= index <= cs.len(), cs == changes@, cs == staged.changes@, chgs_ok(cs), g_inv(*applied), doc == cg_doc(*applied), bld_inv(cs, doc, waiting@, dependents@, index as int, 0), waiting@.len() == cs.len(),
++forall|p: int| 0 <= p < ready@.len() ==> #[trigger] ready@[p] < index && waiting@[ready@[p] as int] == 0,
++forall|p: int, q: int| 0 <= p < ready@.len() && 0 <= q < ready@.len() && #[trigger] ready@[p] == #[trigger] ready@[q] ==> p == q,
++forall|i: int| 0 <= i < index && #[trigger] waiting@[i] == 0 ==> ready@.contains(i as usize),
++decreases cs.len() - index
++{
++let change = &changes[index];
++let deps = change.deps();
++assert(change_ok(cs[index as int]));
++let ghost w0 = waiting@;
++let mut k: usize = 0;
++while k < deps.len()
++invariant 0 <= k <= deps@.len(), deps@ == cdeps(cs, index as int), index < cs.len(), g_inv(*applied), doc == cg_doc(*applied), bld_inv(cs, doc, waiting@, dependents@, index as int, k as int), waiting@.len() == cs.len(),
++forall|j: int| 0 <= j < index ==> #[trigger] waiting@[j] == w0[j],
++decreases deps@.len() - k
++{
++let dep = &deps[k];
++let ghost w1 = waiting@; let ghost m1 = dependents@;
++proof { reveal(bld_inv); lemma_cnt_bound(deps@.take(k as int), blocking(cs, doc, Seq::empty())); }
+@@ -11,2 +41,3 @@
+-waiting[index] += 1;
+-dependents.entry(*dep).or_default().push(index);
++// CHANGE [Q8]: `v[i] += 1` -> read and `set`. CHANGE [Q4].
++let n = waiting[index]; waiting.set(index, n + 1);
++push_dependent(&mut dependents, *dep, index);
+@@ -13,0 +45,2 @@
++proof { lemma_bld_dep(cs, doc, w1, m1, index, k as int, waiting@, dependents@); }
++k += 1;
+@@ -14,0 +48 @@
++let ghost r0 = ready@;
+@@ -17,0 +52,6 @@
++proof {
++lemma_bld_next(cs, doc, waiting@, dependents@, index as int);
++assert forall|p: int| 0 <= p < ready@.len() implies #[trigger] ready@[p] < index + 1 && waiting@[ready@[p] as int] == 0 by { if p < r0.len() { assert(r0[p] == ready@[p]); assert(waiting@[r0[p] as int] == w0[r0[p] as int]); } }
++assert forall|p: int, q: int| 0 <= p < ready@.len() && 0 <= q < ready@.len() && #[trigger] ready@[p] == #[trigger] ready@[q] implies p == q by { if p < r0.len() { assert(r0[p] == ready@[p]); } if q < r0.len() { assert(r0[q] == ready@[q]); } }
++assert forall|i: int| 0 <= i < index + 1 && #[trigger] waiting@[i] == 0 implies ready@.contains(i as usize) by {
++if i < index { assert(w0[i] == 0); let p = choose|p: int| 0 <= p < r0.len() && r0[p] == i as usize; assert(ready@[p] == i as usize); } else { assert(ready@[r0.len() as int] == index); }
+@@ -19 +59,5 @@
+-let ordered = Vec::with_capacity(changes.len());
++}
++index += 1;
++}
++proof { lemma_bld_done(cs, doc, waiting@, dependents@, ready@); }
++let ordered: Vec<usize> = Vec::with_capacity(changes.len());
+=== Preparation::step
+--- original staging.rs step
++++ verus/staging.rs step
+@@ -1 +1,8 @@
+-fn step(mut self) -> ControlFlow<PreparedChanges<'staged>, Self> {
++fn step(mut self, doc: Ghost<ISet<int>>) -> (r: ControlFlow<PreparedChanges, Self>)
++requires pre_ok(self, doc@),
++ensures match r {
++ControlFlow::Break(p) => ordered_ok(self.changes@, doc@, p.ordered@) && maximal(self.changes@, doc@, p.ordered@),
++ControlFlow::Continue(s) => pre_ok(s, doc@) && s.changes == self.changes && s.ordered@.len() == self.ordered@.len() + 1 && s.ordered@.len() <= self.changes@.len(),
++},
++{
++let ghost s0 = self; let ghost cs = self.changes@; let ghost d = doc@;
+@@ -2,0 +10 @@
++proof { assert(s0.ready@ =~= Seq::empty()); assert(self.changes.len() == cs.len()); lemma_pr_done(cs, d, s0.waiting@, s0.dependents@, s0.ordered@); }
+@@ -5,2 +13,9 @@
+-let change = self.changes[index];
+-self.ordered.push(change);
++proof {
++assert(s0.ready@ =~= seq![index] + self.ready@);
++lemma_vis_start(cs, d, s0.waiting@, s0.dependents@, self.ready@, s0.ordered@, index);
++}
++let change = &self.changes[index];
++// CHANGE [Q2].
++self.ordered.push(index);
++let ghost hx = chash(cs[index as int]); let ghost b = blocking(cs, d, self.ordered@); let ghost l0 = waiters(s0.dependents@, hx);
++proof { reveal(pr_inv); }
+@@ -8,2 +23,14 @@
+-for dependent in dependents {
+-self.waiting[dependent] -= 1;
++assert(dependents@ == l0);
++// CHANGE [Q3].
++let mut p: usize = 0;
++while p < dependents.len()
++invariant 0 <= p <= dependents@.len(), dependents@ == l0, cs == self.changes@, self.changes == s0.changes, self.ordered@ == s0.ordered@.push(index), self.dependents@ == s0.dependents@.remove(hx),
++self.waiting@.len() == cs.len(), forall|k: int| 0 <= k < l0.len() ==> #[trigger] l0[k] < cs.len(),
++vis_inv(cs, b, self.waiting@, l0, p as int, self.ordered@ + self.ready@),
++decreases dependents@.len() - p
++{
++let dependent = dependents[p];
++let ghost w1 = self.waiting@; let ghost r1 = self.ready@;
++proof { assert(l0[p as int] < cs.len()); reveal(vis_inv); lemma_occ_skip(l0, p as int, dependent as int); }
++// CHANGE [Q8].
++let n = self.waiting[dependent]; self.waiting.set(dependent, n - 1);
+@@ -11,0 +39 @@
++proof { assert(self.ordered@ + self.ready@ =~= (self.ordered@ + r1).push(dependent)); }
+@@ -12,0 +41,2 @@
++proof { lemma_vis_step(cs, b, w1, l0, p as int, self.ordered@ + r1, self.waiting@, self.ordered@ + self.ready@); }
++p += 1;
+@@ -13,0 +44,2 @@
++} else {
++proof { assert(self.dependents@ =~= s0.dependents@.remove(hx)); assert(l0.len() == 0); }
+@@ -14,0 +47 @@
++proof { lemma_vis_end(cs, d, s0.waiting@, s0.dependents@, s0.ready@, s0.ordered@, self.waiting@, self.dependents@, self.ready@, self.ordered@, l0, hx); }
+=== Preparation::run
+--- original staging.rs run
++++ verus/staging.rs run
+@@ -1,3 +1,10 @@
+-fn run(mut self) -> PreparedChanges<'staged> {
+-loop {
+-match self.step() {
++fn run(mut self, doc: Ghost<ISet<int>>) -> (r: PreparedChanges)
++requires pre_ok(self, doc@), self.ordered@.len() <= self.changes@.len(),
++ensures ordered_ok(self.changes@, doc@, r.ordered@), maximal(self.changes@, doc@, r.ordered@),
++{
++let ghost cs = self.changes;
++loop
++invariant pre_ok(self, doc@), self.changes == cs, self.ordered@.len() <= cs@.len(),
++decreases cs@.len() - self.ordered@.len()
++{
++match self.step(doc) {
+=== Preparation::finish
+--- original staging.rs finish
++++ verus/staging.rs finish
+@@ -1 +1,3 @@
+-fn finish(self) -> PreparedChanges<'staged> {
++fn finish(self) -> (r: PreparedChanges)
++ensures r.ordered == self.ordered,
++{
+=== ActorTable::lookup
+--- original actor/table.rs lookup
++++ verus/apply.rs lookup
+@@ -1,2 +1,9 @@
+-pub(crate) fn lookup(&self, actor: &ActorId) -> Option<usize> {
+-self.table.binary_search(actor).ok()
++pub(crate) fn lookup(&self, actor: &ActorId) -> (r: Option<usize>)
++ensures match r { Some(i) => i < self.table@.len() && self.table@[i as int].0@ == actor.0@, None => !has_actor(self.table@, actor.0@) },
++{
++let mut i = 0;
++while i < self.table.len()
++invariant 0 <= i <= self.table@.len(), forall|j: int| 0 <= j < i ==> (#[trigger] self.table@[j]).0@ != actor.0@,
++decreases self.table@.len() - i
++{ if bytes_eq(&self.table[i].0, &actor.0) { return Some(i); } i += 1; }
++None
+=== ActorTable::insert
+--- original actor/table.rs insert
++++ verus/apply.rs insert
+@@ -1,6 +1,14 @@
+-pub(crate) fn insert(&mut self, actor: ActorId) -> ActorInsert {
+-match self.table.binary_search(&actor) {
+-Ok(idx) => ActorInsert::Existing(idx),
+-Err(idx) => {
+-self.table.insert(idx, actor);
+-ActorInsert::Inserted(ActorShift(idx))
++pub(crate) fn insert(&mut self, actor: ActorId) -> (r: ActorInsert)
++ensures match r {
++ActorInsert::Existing(i) => *final(self) == *old(self) && i < old(self).table@.len() && old(self).table@[i as int].0@ == actor.0@,
++ActorInsert::Inserted(i) => !has_actor(old(self).table@, actor.0@) && i <= old(self).table@.len() && final(self).table@ == old(self).table@.insert(i as int, actor),
++},
++{
++if let Some(i) = self.lookup(&actor) { return ActorInsert::Existing(i); }
++let mut i = 0;
++while i < self.table.len() && bytes_lt(&self.table[i].0, &actor.0)
++invariant 0 <= i <= self.table@.len(), *self == *old(self),
++decreases self.table@.len() - i
++{ i += 1; }
++self.table.insert(i, actor);
++ActorInsert::Inserted(i)
+@@ -8,2 +15,0 @@
+-}
+-}
+=== ActorMaintenance::insert
+--- original automerge/actor.rs insert
++++ verus/apply.rs insert_actor
+@@ -1,3 +1,16 @@
+-pub(super) fn insert(&mut self, actor: ActorId) -> usize {
+-match self.ops.insert_actor(actor) {
+-ActorInsert::Existing(index) => index,
++fn insert_actor(actors: &mut ActorTable, graph: &mut ChangeGraph, change: &Change) -> (r: usize)
++requires g_inv(*old(graph)), act_ok(old(actors).table@, *old(graph)), change_ok(*change),
++ensures g_inv(*final(graph)), act_ok(final(actors).table@, *final(graph)), final(graph).hashes == old(graph).hashes,
++has_actor(final(actors).table@, hactor(change.hash)),
++forall|a: Seq<u8>| #[trigger] has_actor(old(actors).table@, a) ==> has_actor(final(actors).table@, a),
++// an actor without changes is the new one or had none before
++forall|b: int| #![trigger final(actors).table@[b]] 0 <= b < final(actors).table@.len() && !used(*final(graph), b) ==>
++final(actors).table@[b].0@ == hactor(change.hash) || exists|a: int| 0 <= a < old(actors).table@.len() && !used(*old(graph), a) && (#[trigger] old(actors).table@[a]).0@ == final(actors).table@[b].0@,
++{
++let ghost t0 = actors.table@; let ghost g0 = *graph;
++let mut id: Vec<u8> = Vec::new();
++id.extend_from_slice(change.actor_id().0.as_slice());
++let actor = ActorId(id);
++assert(actor.0@ =~= hactor(change.hash));
++match actors.insert(actor) {
++ActorInsert::Existing(index) => { index }
+@@ -5,5 +18,18 @@
+-self.graph.insert_actor(&shift);
+-self.local_actor.shift(&shift);
+-self.authors.insert_actor(&shift);
+-self.visibility.insert_actor(&shift);
+-shift.index()
++graph.insert_actor(shift);
++proof {
++let t = actors.table@; let g = *graph; let p = shift as int;
++assert forall|a: int| 0 <= a < t0.len() implies t[sh(a, p)] == #[trigger] t0[a] by { }
++assert(t[p].0@ == hactor(change.hash));
++assert forall|a: Seq<u8>| #[trigger] has_actor(t0, a) implies has_actor(t, a) by { let i = choose|i: int| 0 <= i < t0.len() && (#[trigger] t0[i]).0@ == a; assert(t[sh(i, p)].0@ == a); }
++assert forall|a: int, b: int| 0 <= a < t.len() && 0 <= b < t.len() && (#[trigger] t[a]).0@ == (#[trigger] t[b]).0@ implies a == b by {
++let a0 = if a > p { a - 1 } else { a }; let b0 = if b > p { b - 1 } else { b };
++if a != p { assert(t[a] == t0[a0]); } if b != p { assert(t[b] == t0[b0]); }
++}
++assert forall|i: int| 0 <= i < g.hashes@.len() implies #[trigger] g.actors@[i] < t.len() && t[g.actors@[i] as int].0@ == hactor(g.hashes@[i]) by {
++let a = g0.actors@[i] as int; assert(a < t0.len()); assert(g.actors@[i] == sh(a, p)); assert(t[sh(a, p)] == t0[a]);
++}
++assert forall|b: int| #![trigger t[b]] 0 <= b < t.len() && !used(g, b) implies t[b].0@ == hactor(change.hash) || exists|a: int| 0 <= a < t0.len() && !used(g0, a) && (#[trigger] t0[a]).0@ == t[b].0@ by {
++if b != p { let a = if b > p { b - 1 } else { b }; assert(sh(a, p) == b); assert(g.seq_index@[sh(a, p)] == g0.seq_index@[a]); assert(t0[a] == t[b]); }
++}
++}
++shift
+=== History::update
+--- original automerge/history.rs update
++++ verus/apply.rs update
+@@ -1 +1,11 @@
+-pub(super) fn update(&mut self, change: &Change) -> HistoryUpdate {
++pub(super) fn update(&mut self, change: &Change)
++requires g_inv(*old(self).graph), act_ok(old(self).actors.table@, *old(self).graph), heads_ok(old(self).heads@, old(self).graph.hashes@),
++change_ok(*change), n_ok(*old(self).graph, *change), !old(self).graph.hashes@.contains(change.hash), has_deps(*old(self).graph, *change),
++has_actor(old(self).actors.table@, hactor(change.hash)),
++forall|a: int| 0 <= a < old(self).actors.table@.len() && (#[trigger] old(self).actors.table@[a]).0@ == hactor(change.hash) ==> can_add(*old(self).graph, *change, a),
++ensures final(self).actors == old(self).actors, *final(final(self).graph) == *final(old(self).graph), *final(final(self).heads) == *final(old(self).heads),
++g_inv(*final(self).graph), act_ok(old(self).actors.table@, *final(self).graph), final(self).graph.hashes@ == old(self).graph.hashes@.push(change.hash),
++heads_ok(final(self).heads@, final(self).graph.hashes@),
++forall|a: int| #![trigger used(*final(self).graph, a)] 0 <= a < old(self).actors.table@.len() && !used(*final(self).graph, a) ==> !used(*old(self).graph, a) && old(self).actors.table@[a].0@ != hactor(change.hash),
++{
++let ghost g0 = *self.graph; let ghost t = self.actors.table@;
+@@ -3 +13,2 @@
+-let actor_index = self
++// CHANGE [P4]: `.expect(..)` -> match; the other case is proved impossible, here and below.
++let actor_index = match self
+@@ -5,3 +16,2 @@
+-.lookup(change.actor_id())
+-.expect("Change's actor not already in the document");
+-let hash = self
++.lookup(change.actor_id()) { Some(i) => i, None => { assert(false); 0 } };
++match self
+@@ -9,8 +19,7 @@
+-.add_change(change, actor_index, self.authors)
+-.expect("Change's deps should already be in the document");
+-// Report the boundary without publishing visibility before operations
+-// have reached a consistent state.
+-if self.visibility.is_pending(&hash) {
+-HistoryUpdate::BoundaryResolved
+-} else {
+-HistoryUpdate::Unchanged
++.add_change(change, actor_index) { Ok(_) => {}, Err(_) => { proof { assert(false); } } }
++proof {
++let g = *self.graph;
++lemma_deps_in(g0, *change);
++assert forall|h: ChangeHash| #[trigger] self.heads@.contains(h) <==> is_head(g.hashes@, h) by { lemma_head_push(g0, change.hash, h); }
++assert forall|i: int| 0 <= i < g.hashes@.len() implies #[trigger] g.actors@[i] < t.len() && t[g.actors@[i] as int].0@ == hactor(g.hashes@[i]) by { if i < g0.hashes@.len() { assert(g0.actors@[i] < t.len()); } }
++assert forall|a: int| #![trigger used(g, a)] 0 <= a < t.len() && !used(g, a) implies !used(g0, a) && t[a].0@ != hactor(change.hash) by { if a != actor_index { assert(g.seq_index@[a] == g0.seq_index@[a]); } }
+=== History::update_heads
+--- original automerge/history.rs update_heads
++++ verus/apply.rs update_heads
+@@ -1,2 +1,14 @@
+-fn update_heads(&mut self, change: &Change) {
+-for dependency in change.deps() {
++fn update_heads(&mut self, change: &Change)
++requires change_ok(*change),
++ensures final(self).actors == old(self).actors, *final(self).graph == *old(self).graph, *final(final(self).graph) == *final(old(self).graph), *final(final(self).heads) == *final(old(self).heads),
++forall|h: ChangeHash| #[trigger] final(self).heads@.contains(h) <==> h == change.hash || (old(self).heads@.contains(h) && !hdeps(change.hash).contains(h)),
++{
++let deps = change.deps(); let ghost hs0 = self.heads@;
++// CHANGE [Q3]: iterator `for` loop -> while loop.
++let mut i = 0;
++while i < deps.len()
++invariant 0 <= i <= deps@.len(), self.actors == old(self).actors, *self.graph == *old(self).graph, *final(self.graph) == *final(old(self).graph), *final(self.heads) == *final(old(self).heads),
++forall|h: ChangeHash| #[trigger] self.heads@.contains(h) <==> hs0.contains(h) && forall|k: int| 0 <= k < i ==> #[trigger] deps@[k] != h,
++decreases deps@.len() - i
++{
++let dependency = &deps[i];
+@@ -3,0 +16 @@
++i += 1;
+=== Automerge::is_empty
+--- original automerge.rs is_empty
++++ verus/apply.rs is_empty
+@@ -1 +1,5 @@
+-pub fn is_empty(&self) -> bool {
++fn is_empty(&self) -> (r: bool)
++requires a_wf(*self),
++ensures r ==> a_doc(*self) == ISet::<int>::empty() && a_queue(*self) == ISet::<int>::empty(),
++{
++proof { reveal(a_fields); if self.change_graph.hashes@.len() == 0 { assert(a_doc(*self) =~= ISet::<int>::empty()); } if self.staged.changes@.len() == 0 { assert(a_queue(*self) =~= ISet::<int>::empty()); } }
+=== Automerge::seq_for_actor
+--- original automerge.rs seq_for_actor
++++ verus/apply.rs seq_for_actor
+@@ -1,5 +1,14 @@
+-fn seq_for_actor(&self, actor: &ActorId) -> u64 {
+-self.ops
+-.lookup_actor(actor)
+-.map(|idx| self.change_graph.seq_for_actor(idx))
+-.unwrap_or(0)
++fn seq_for_actor(&self, actor: &ActorId) -> (r: u64)
++requires a_fields(*self),
++// no stored change of this actor has a larger number
++ensures forall|j: int| 0 <= j < self.change_graph.hashes@.len() && hactor(#[trigger] self.change_graph.hashes@[j]) == actor.0@ ==> hseq(self.change_graph.hashes@[j]) <= r,
++{
++proof { reveal(a_fields); }
++// CHANGE [P4]: map/unwrap_or -> match.
++let r = match self
++.actors
++.lookup(actor) { Some(idx) => self.change_graph.seq_for_actor(idx), None => 0 };
++proof {
++let g = self.change_graph; let t = self.actors.table@;
++assert forall|j: int| 0 <= j < g.hashes@.len() && hactor(#[trigger] g.hashes@[j]) == actor.0@ implies hseq(g.hashes@[j]) <= r by {
++let a = g.actors@[j] as int; assert(t[a].0@ == actor.0@); assert(g.seq@[j] == hseq(g.hashes@[j])); assert(g.seq@[j] <= g.seq_index@[a]@.len());
+@@ -6,0 +16,3 @@
++}
++r
++}
+=== Automerge::has_actor_seq
+--- original automerge.rs has_actor_seq
++++ verus/apply.rs has_actor_seq
+@@ -1 +1,4 @@
+-pub(crate) fn has_actor_seq(&self, change: &Change) -> bool {
++pub(crate) fn has_actor_seq(&self, change: &Change) -> (r: bool)
++requires a_fields(*self), change_ok(*change),
++ensures !r ==> forall|j: int| 0 <= j < self.change_graph.hashes@.len() ==> !same_seq(chash(*change), #[trigger] self.change_graph.hashes@[j]),
++{
+=== Automerge::apply_changes_log_patches
+--- original automerge.rs apply_changes_log_patches
++++ verus/apply.rs apply_changes_log_patches
+@@ -1,5 +1,8 @@
+-pub fn apply_changes_log_patches<I: IntoIterator<Item = Change> + Clone>(
+-&mut self,
+-changes: I,
+-patch_log: &mut PatchLog,
+-) -> Result<(), AutomergeError> {
++pub fn apply_changes_log_patches(&mut self, changes: Vec<Change>, patch_log: &mut PatchLog) -> (r: Result<(), AutomergeError>)
++requires a_wf(*old(self)), chgs_ok(changes@), chained(chgs_set(changes@)), cap(a_doc(*old(self)).union(a_queue(*old(self))).union(chgs_set(changes@))),
++ensures match r {
++Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(chgs_set(changes@)), a_doc(*final(self)))
++&& a_queue(*final(self)) == a_queue(*old(self)).union(chgs_set(changes@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
++Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
++},
++{
+=== Automerge::apply_changes_batch_log_patches
+--- original automerge/apply.rs apply_changes_batch_log_patches
++++ verus/apply.rs apply_changes_batch_log_patches
+@@ -1 +1 @@
+-pub fn apply_changes_batch_log_patches<I: IntoIterator<Item = Change>>(
++pub fn apply_changes_batch_log_patches(
+@@ -3 +3 @@
+-changes: I,
++changes: Vec<Change>,
+@@ -5 +5,9 @@
+-) -> Result<(), AutomergeError> {
++) -> (r: Result<(), AutomergeError>)
++requires a_wf(*old(self)), chgs_ok(changes@), chained(chgs_set(changes@)), cap(a_doc(*old(self)).union(a_queue(*old(self))).union(chgs_set(changes@))),
++ensures match r {
++Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(chgs_set(changes@)), a_doc(*final(self)))
++&& a_queue(*final(self)) == a_queue(*old(self)).union(chgs_set(changes@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
++Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
++},
++{
++let ghost a0 = *self; let ghost input = changes@; let ghost cs = self.staged.changes@; let ghost hs = self.change_graph.hashes@;
+@@ -10,11 +18,16 @@
+-log.validate(&self.ops.actors)?;
+-let mut seen: HashSet<ChangeHash> = self.staged.iter().map(Change::hash).collect();
+-let mut actor_seqs: HashMap<ActorId, HashSet<u64>> = HashMap::new();
+-let mut actor_author: HashSet<ActorId> = HashSet::new();
+-for change in self.staged.iter() {
+-actor_seqs
+-.entry(change.actor_id().clone())
+-.or_default()
+-.insert(change.seq());
+-if change.author().is_some() {
+-actor_author.insert(change.actor_id().clone());
++// CHANGE [P1]: `log_accepts` stands for the patch-log calls that can fail.
++if !log_accepts(log) { return Err(AutomergeError::PatchLogMismatch); }
++proof { reveal(a_fields); }
++// CHANGE [Q1]: the map from actors to their queued numbers is replaced by `seq_taken`.
++let mut seen: HashSet<ChangeHash> = HashSet::new();
++let mut i: usize = 0;
++while i < self.staged.changes.len()
++invariant 0 <= i <= cs.len(), cs == self.staged.changes@, forall|h: ChangeHash| #[trigger] seen@.contains(h) <==> exists|k: int| 0 <= k < i && chash(#[trigger] cs[k]) == h,
++decreases cs.len() - i
++{
++let ghost s0 = seen@;
++seen.insert(self.staged.changes[i].hash());
++proof {
++assert forall|h: ChangeHash| #[trigger] seen@.contains(h) <==> exists|k: int| 0 <= k < i + 1 && chash(#[trigger] cs[k]) == h by {
++if s0.contains(h) { let k = choose|k: int| 0 <= k < i && chash(#[trigger] cs[k]) == h; assert(chash(cs[k]) == h); }
++if h == chash(cs[i as int]) { assert(chash(cs[i as int]) == h); }
+@@ -22,0 +36,2 @@
++i += 1;
++}
+@@ -24 +39,13 @@
+-for change in changes {
++// CHANGE [Q3]: `for change in changes` -> the changes are taken from the front one by one.
++let mut changes = changes; let ghost mut n: int = 0;
++while changes.len() > 0
++invariant 0 <= n <= input.len(), changes@ == input.skip(n), chgs_ok(input), *self == a0, a0 == *old(self), a_wf(a0), a_fields(a0), g_inv(a0.change_graph), staged_ok(a0.staged), cs == a0.staged.changes@, hs == a0.change_graph.hashes@, batch_ok(incoming),
++forall|h: ChangeHash| #[trigger] seen@.contains(h) <==> has_hash(cs, h) || has_hash(incoming.changes@, h),
++forall|h: ChangeHash| #[trigger] has_hash(incoming.changes@, h) ==> has_hash(input, h) && !hs.contains(h),
++forall|k: int| 0 <= k < n ==> hs.contains(chash(#[trigger] input[k])) || seen@.contains(chash(input[k])),
++forall|k: int| 0 <= k < incoming.changes@.len() ==> !has_hash(cs, chash(#[trigger] incoming.changes@[k])) && !has_seq(cs, chash(incoming.changes@[k])),
++seqs_new(incoming.changes@, hs),
++decreases changes@.len()
++{
++let change = changes.remove(0);
++proof { assert(change == input[n]); assert(change_ok(input[n])); assert(changes@ =~= input.skip(n + 1)); assert(has_hash(input, chash(input[n]))); }
+@@ -25,0 +53 @@
++let ghost seen0 = seen@; let ghost in0 = incoming.changes@;
+@@ -26,0 +55 @@
++proof { n = n + 1; }
+@@ -32 +61,3 @@
+-return Err(AutomergeError::duplicate_seq(&change));
++proof { lemma_fewer(a0, *self); }
++// CHANGE [P6]: the error does not say which change it was, here and below.
++return Err(AutomergeError::DuplicateSeqNumber);
+@@ -34,5 +65,4 @@
+-if actor_seqs
+-.get(change.actor_id())
+-.is_some_and(|seqs| seqs.contains(&change.seq()))
+-{
+-return Err(AutomergeError::duplicate_seq(&change));
++// CHANGE [Q1].
++if seq_taken(&self.staged.changes, &change) || seq_taken(&incoming.changes, &change) {
++proof { lemma_kept(a0); }
++return Err(AutomergeError::DuplicateSeqNumber);
+@@ -40,9 +70,4 @@
+-// TODO(finto): Refactor with BatchBuilder pattern
+-if change.author().is_some()
+-&& (self.get_author_for_actor(change.actor_id()).is_some()
+-|| actor_author.contains(change.actor_id()))
+-{
+-return Err(AutomergeError::duplicate_author(&change));
+-}
+-if change.author().is_some() && change.seq() != 1 {
+-return Err(AutomergeError::author_on_non_initial_seq(&change));
++// CHANGE [P1]: the two author checks.
++if author_error(&*self, &change) {
++proof { lemma_kept(a0); }
++return Err(AutomergeError::Author);
+@@ -51,6 +76,10 @@
+-actor_seqs
+-.entry(change.actor_id().clone())
+-.or_default()
+-.insert(change.seq());
+-if change.author().is_some() {
+-actor_author.insert(change.actor_id().clone());
++// CHANGE [P4]: `?` -> match; the error is proved impossible.
++match incoming.push(change) { Ok(_) => {}, Err(e) => { proof { assert(false); } return Err(e); } }
++proof {
++let v = incoming.changes@; assert(v == in0.push(change));
++assert forall|h: ChangeHash| #[trigger] has_hash(v, h) <==> has_hash(in0, h) || h == hash by { lemma_hash_push(in0, change, h); }
++assert forall|h: ChangeHash| #[trigger] seen@.contains(h) <==> has_hash(cs, h) || has_hash(v, h) by { assert(seen0.contains(h) <==> has_hash(cs, h) || has_hash(in0, h)); }
++assert forall|k: int| 0 <= k < n + 1 implies hs.contains(chash(#[trigger] input[k])) || seen@.contains(chash(input[k])) by { if k < n { assert(hs.contains(chash(input[k])) || seen0.contains(chash(input[k]))); } }
++assert forall|k: int| 0 <= k < v.len() implies !has_hash(cs, chash(#[trigger] v[k])) && !has_seq(cs, chash(v[k])) by { if k < in0.len() { assert(v[k] == in0[k]); } else { assert(!seen0.contains(hash)); } }
++assert forall|k: int, j: int| 0 <= k < v.len() && 0 <= j < hs.len() implies !same_seq(chash(#[trigger] v[k]), #[trigger] hs[j]) by { if k < in0.len() { assert(v[k] == in0[k]); } }
++n = n + 1;
+@@ -58 +86,0 @@
+-incoming.push(change)?;
+@@ -59,0 +88 @@
++let ghost inc = incoming.changes@;
+@@ -61 +90,5 @@
+-self.apply_ready(log)?;
++proof { lemma_extended(a0, input, inc, *self); }
++let ghost a1 = *self;
++// CHANGE [P4]: `?` -> match.
++match self.apply_ready(log) { Ok(_) => {}, Err(e) => return Err(e) }
++proof { lemma_pool(a_doc(a0), a_queue(a0), chgs_set(input), a_queue(a1), a_doc(*self)); assert(a_queue(*self) =~= a_queue(a0).union(chgs_set(input)).difference(a_doc(*self))); }
+=== Automerge::apply_ready
+--- original automerge/apply.rs apply_ready
++++ verus/apply.rs apply_ready
+@@ -1 +1,9 @@
+-fn apply_ready(&mut self, log: &mut PatchLog) -> Result<(), PatchLogMismatch> {
++fn apply_ready(&mut self, log: &mut PatchLog) -> (r: Result<(), AutomergeError>)
++requires loose(*old(self)),
++ensures match r {
++Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)), a_doc(*final(self))) && a_queue(*final(self)) == a_queue(*old(self)).difference(a_doc(*final(self))) && a_wf(*final(self)),
++Err(e) => e is PatchLogMismatch,
++},
++{
++let ghost a0 = *self; let ghost cs = self.staged.changes@; let ghost hs = self.change_graph.hashes@;
++proof { reveal(a_fields); }
+@@ -3 +11,2 @@
+-let mut batch = BatchApply::new(prepared.changes().to_vec());
++let ghost o = prepared.ordered@;
++assert(self.staged.changes.len() == cs.len());
+@@ -6,10 +15,5 @@
+-log.transition_to(self, |d| d.visible_current())?;
+-{
+-let changes: &[&Change] = batch.changes();
+-let mut actors = ActorMaintenance::new(
+-&mut self.ops,
+-&mut self.change_graph,
+-&mut self.actor,
+-&mut self.authors,
+-&mut self.visibility,
+-);
++// CHANGE [P1]: `log_accepts` stands for the patch-log calls that can fail.
++if !log_accepts(log) { return Err(AutomergeError::PatchLogMismatch); }
++// CHANGE [Q2]: positions in `staged.changes`. CHANGE [P1]: no BatchApply, so its list of changes is used directly.
++let changes: &[usize] = prepared.changes();
++proof { lemma_job(a0, o); }
+@@ -20,2 +24,11 @@
+-for change in changes.iter().filter(|change| change.seq() == 1) {
+-actors.insert(change.actor_id().clone());
++// CHANGE [Q3]: iterator `for` loops -> while loops, here and below.
++let mut p: usize = 0;
++while p < changes.len()
++invariant 0 <= p <= o.len(), changes@ == o, self.staged == a0.staged, self.deps == a0.deps, cs == a0.staged.changes@, self.change_graph.hashes@ == hs, job(hs, cs, o), acts(cs, o, p as int, self.change_graph, self.actors.table@),
++decreases o.len() - p
++{
++let ghost g1 = self.change_graph; let ghost t1 = self.actors.table@;
++proof { reveal(job); reveal(acts); assert(o[p as int] < cs.len()); assert(change_ok(cs[o[p as int] as int])); }
++let change = &self.staged.changes[changes[p]];
++if change.seq() == 1 {
++insert_actor(&mut self.actors, &mut self.change_graph, change);
+@@ -23,20 +36,2 @@
+-let pairs: Vec<_> = changes
+-.iter()
+-.filter(|change| change.seq() == 1)
+-.filter_map(|change| {
+-let author = change.author()?.into_owned();
+-let actor = self
+-.ops
+-.lookup_actor(change.actor_id())
+-.expect("batch actor was inserted before author registration");
+-Some((author, actor))
+-})
+-.collect();
+-AuthorRegistration::new(
+-&mut self.authors,
+-&mut self.visibility,
+-&self.change_graph,
+-&self.ops.actors,
+-&self.write_frontier,
+-)
+-.register(pairs);
++proof { lemma_acts_step(cs, o, p as int, g1, t1, self.change_graph, self.actors.table@); }
++p += 1;
+@@ -44,16 +39,14 @@
+-self.assert_mask_derived();
+-let mask0 = self.mask().cloned();
+-// Mark whether a pending boundary has been resolved by any of the
+-// incoming changes. If resolved is true, the mask is published after
+-// the op set is consistent again.
+-let resolved = {
+-let mut history = History::new(
+-&mut self.change_graph,
+-&mut self.deps,
+-&mut self.authors,
+-&self.ops.actors,
+-&self.visibility,
+-);
+-let mut resolved = false;
+-for change in batch.changes() {
+-resolved |= matches!(history.update(change), HistoryUpdate::BoundaryResolved);
++proof { lemma_acts_done(hs, cs, o, self.change_graph, self.actors.table@, self.deps@); }
++let mut p: usize = 0;
++while p < changes.len()
++invariant 0 <= p <= o.len(), changes@ == o, self.staged == a0.staged, cs == a0.staged.changes@, job(hs, cs, o), upto(hs, cs, o, p as int, self.change_graph, self.actors.table@, self.deps@),
++decreases o.len() - p
++{
++let ghost g1 = self.change_graph; let ghost d1 = self.deps@; let ghost t1 = self.actors.table@;
++proof { lemma_upto_ready(hs, cs, o, p as int, g1, t1, d1); }
++let change = &self.staged.changes[changes[p]];
++// CHANGE [P1].
++let mut history = History { graph: &mut self.change_graph, heads: &mut self.deps, actors: &self.actors };
++history.update(change);
++proof { lemma_upto_step(hs, cs, o, p as int, g1, t1, d1, self.change_graph, self.deps@); }
++p += 1;
+@@ -61,39 +54,21 @@
+-resolved
+-};
+-let actors_before = self.ops().actors.len();
+-batch.import_ops(self.actors(), mask0.as_ref());
+-self.assert_no_unused_actors(cfg!(debug_assertions));
+-ActorMaintenance::new(
+-&mut self.ops,
+-&mut self.change_graph,
+-&mut self.actor,
+-&mut self.authors,
+-&mut self.visibility,
+-)
+-.remove_unused();
+-// The mask snapshot and the imported ops use the actor indices established
+-// above. Every inserted actor now has a graph entry, so cleanup must not
+-// renumber actors between import and the operation walk.
+-debug_assert_eq!(
+-self.ops().actors.len(),
+-actors_before,
+-"no actor renumbering between the mask snapshot and the walk"
+-);
+-let updates = batch.walk_and_record(self, log, mask0.as_ref())?;
+-batch.install(&mut self.ops, updates);
+-// If the batch witnessed a pending write-frontier boundary, publish the
+-// mask change once, as its own visibility transition between two
+-// internally consistent op-set states.
+-if resolved {
+-// Finish recording under the previous visibility.
+-log.transition_to(self, |doc| doc.visible_current())?;
+-let changed = self.visibility.refresh(
+-&self.write_frontier,
+-&self.change_graph,
+-&self.authors,
+-&self.ops.actors,
+-);
+-if changed {
+-let after = self.visible_current();
+-self.ops.recompute_indexes(after.clock());
+-log.transition_to(self, |_| after)?;
++// CHANGE [P7]: ActorMaintenance::remove_unused is dropped: no actor is without changes here (lemma_applied proves it).
++// CHANGE [P1]: `log_accepts` stands for the patch-log calls that can fail.
++if !log_accepts(log) { return Err(AutomergeError::PatchLogMismatch); }
++// Remove completed entries only after operations and visibility are
++// consistent. Collecting hashes ends the borrowed batch's last use.
++let mut completed: HashSet<ChangeHash> = HashSet::new();
++let mut p: usize = 0;
++while p < changes.len()
++invariant 0 <= p <= o.len(), changes@ == o, self.staged == a0.staged, cs == a0.staged.changes@, forall|k: int| 0 <= k < o.len() ==> #[trigger] o[k] < cs.len(),
++forall|h: ChangeHash| #[trigger] completed@.contains(h) <==> emitted(cs, o.take(p as int)).contains(h),
++decreases o.len() - p
++{
++let ghost c0 = completed@;
++assert(o[p as int] < cs.len());
++completed.insert(self.staged.changes[changes[p]].hash());
++proof {
++let a = o.take(p as int); let b = o.take(p + 1);
++assert forall|h: ChangeHash| #[trigger] completed@.contains(h) <==> emitted(cs, b).contains(h) by {
++if emitted(cs, a).contains(h) { let q = choose|q: int| 0 <= q < a.len() && #[trigger] a[q] < cs.len() && chash(cs[a[q] as int]) == h; assert(b[q] == a[q]); }
++assert(b[p as int] == o[p as int]);
++if emitted(cs, b).contains(h) { let q = choose|q: int| 0 <= q < b.len() && #[trigger] b[q] < cs.len() && chash(cs[b[q] as int]) == h; if q < p { assert(a[q] == b[q]); } }
+@@ -102,8 +77,2 @@
+-debug_assert!(self.ops.validate_op_order());
+-// Remove completed entries only after operations and visibility are
+-// consistent. Collecting hashes ends the borrowed batch's last use.
+-let completed = batch
+-.changes()
+-.iter()
+-.map(|change| change.hash())
+-.collect::<HashSet<_>>();
++p += 1;
++}
+@@ -110,0 +80 @@
++proof { assert(o.take(o.len() as int) =~= o); lemma_applied(hs, cs, o, *self, self.staged.changes@); }
+=== Automerge::load_incremental_log_patches
+--- original automerge.rs load_incremental_log_patches
++++ verus/apply.rs load_incremental_log_patches
+@@ -5 +5,11 @@
+-) -> Result<usize, AutomergeError> {
++) -> (r: Result<usize, AutomergeError>)
++requires a_wf(*old(self)), whole(data@), chained(bytes_set(data@)), cap(a_doc(*old(self)).union(a_queue(*old(self))).union(bytes_set(data@))),
++ensures match r {
++// the applied changes are the largest set that the queue and the new changes allow, the rest is queued
++Ok(_) => M::drain_ok(gdeps(), a_doc(*old(self)), a_queue(*old(self)).union(bytes_set(data@)), a_doc(*final(self)))
++&& a_queue(*final(self)) == a_queue(*old(self)).union(bytes_set(data@)).difference(a_doc(*final(self))) && a_wf(*final(self)),
++Err(e) => !(e is PatchLogMismatch) ==> doc_kept(*old(self), *final(self)),
++},
++{
++let ghost a0 = *self; let ghost b = bytes_set(data@);
++proof { lemma_a_graph(a0); }
+@@ -7 +17,6 @@
+-let mut doc = Self::load_with_options(
++// CHANGE [P8]: this branch is `load_into_empty`.
++proof { assert(a_doc(a0).union(a_queue(a0)).union(b) =~= b); assert(a_queue(a0).union(b) =~= b); }
++return self.load_into_empty(data, patch_log);
++}
++// CHANGE [P1]: the text encoding and the mark-order check are not passed.
++let changes = match load_changes(
+@@ -9,24 +23,0 @@
+-LoadOptions::new()
+-.text_encoding(self.text_encoding())
+-.on_partial_load(OnPartialLoad::Ignore)
+-.verification_mode(VerificationMode::Check),
+-)?;
+-// Ensure that the author, actor, and write-frontier state are carried
+-// over for an empty document.
+-doc.set_author(self.get_author().cloned());
+-doc = doc.with_actor(self.actor_id().clone());
+-doc.set_write_frontier(self.get_write_frontier());
+-// Finish the log's pending segment against the OLD document
+-// before it is replaced: its observed view and events name this
+-// document's actors and views, which cannot be resolved once
+-// `self` is the loaded document.
+-patch_log.transition_to(self, |d| d.visible_current())?;
+-if patch_log.is_active() {
+-doc.log_current_state(ObjMeta::root(), patch_log, true);
+-}
+-*self = doc;
+-return Ok(self.ops.len());
+-}
+-let changes = match load::load_changes(
+-storage::parse::Input::new(data),
+-self.text_encoding(),
+@@ -34 +24,0 @@
+-load::MarkOrderValidation::Validate,
+@@ -36,3 +26,2 @@
+-load::LoadedChanges::Complete(c) => c,
+-load::LoadedChanges::Partial { error, loaded, .. } => {
+-tracing::warn!(successful_chunks=loaded.len(), err=?error, "partial load");
++LoadedChanges::Complete(c) => c,
++LoadedChanges::Partial { loaded, .. } => {
+@@ -42,4 +31,6 @@
+-let start = self.ops.len();
+-self.apply_changes_log_patches(changes, patch_log)?;
+-let delta = self.ops.len() - start;
+-Ok(delta)
++let ghost l = chgs_set(changes@);
++proof {
++assert(chained(l)) by { reveal(chained); }
++let u = a_doc(a0).union(a_queue(a0)).union(b);
++assert(a_doc(a0).union(a_queue(a0)).union(l).subset_of(u));
++lemma_cap_sub(a_doc(a0).union(a_queue(a0)).union(l), u);
+@@ -46,0 +38,8 @@
++// CHANGE [P4]: `?` -> match. CHANGE [P1]: the count of new operations is not computed.
++match self.apply_changes_log_patches(changes, patch_log) { Ok(_) => {}, Err(e) => return Err(e) }
++proof {
++let q = a_queue(a0); let s = a_doc(a0); let s2 = a_doc(*self);
++assert(q.union(l).difference(s2) =~= q.union(b).difference(s2));
++}
++Ok(0)
++}

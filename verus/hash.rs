@@ -133,14 +133,24 @@ pub proof fn lemma_wf_is_acyclic() ensures M::wf(gdeps(), N()) <==> acyclic() {
 }
 
 // ---- the change. CHANGE [H2]: the real `Change` wraps a parsed `StoredChange`; here only the fields these proofs use.
-pub struct Change { pub hash: ChangeHash, pub dependencies: Vec<ChangeHash>, pub seq: u64, pub bytes: Vec<u8> }
+pub struct ActorId(pub Vec<u8>);
+pub struct Change { pub hash: ChangeHash, pub actor: ActorId, pub dependencies: Vec<ChangeHash>, pub seq: u64, pub bytes: Vec<u8> }
 pub open spec fn chash(c: Change) -> ChangeHash { c.hash }
 // The actor that made a change and the change's position (1, 2, ...) among that actor's changes. Both are part of the
 // hashed content, so they are functions of the hash.
-pub uninterp spec fn hactor(h: ChangeHash) -> int;
+pub uninterp spec fn hactor(h: ChangeHash) -> Seq<u8>;
 pub uninterp spec fn hseq(h: ChangeHash) -> u64;
-// ACTORS ARE LINEAR: of two changes by one actor in the document, the later one depends (perhaps through others) on the
-// earlier one. The real code relies on this but does not check it: `add_change` only checks that the numbers are 1, 2, 3, ...
+// A CHANGE IS CHAINED: its number is 1, or it depends (perhaps through others) on its actor's previous change. Honest
+// actors always write such changes, because a new change depends on everything its author has. The real code relies on
+// this but never checks it. If it fails, either `add_change` panics (the number is not the actor's next one) or
+// `get_hashes` leaves out changes.
+pub open spec fn chain_ok(h: ChangeHash) -> bool {
+    hseq(h) >= 1 && (hseq(h) > 1 ==> exists|p: ChangeHash| #[trigger] hactor(p) == hactor(h) && hseq(p) == hseq(h) - 1 && M::closure(gdeps(), N(), vset(hdeps(h))).contains(rank(p)))
+}
+#[verifier::opaque]
+pub open spec fn chained(s: ISet<int>) -> bool { forall|h: ChangeHash| #[trigger] s.contains(rank(h)) ==> chain_ok(h) }
+// Actors are linear: of two changes by one actor in the document, the later one depends on the earlier one. This follows
+// if every change in the document is chained (graph.rs, lemma_linear).
 #[verifier::opaque]
 pub open spec fn actors_linear(doc: ISet<int>) -> bool {
     forall|x: ChangeHash, y: ChangeHash| #![trigger rank(x), rank(y)]
@@ -149,12 +159,13 @@ pub open spec fn actors_linear(doc: ISet<int>) -> bool {
 }
 // `bytes` is the encoding of a change with hash `h` (a complete, valid change chunk)
 pub uninterp spec fn encodes(bytes: Seq<u8>, h: ChangeHash) -> bool;
-// What holds of every change the library itself builds or parses [K1]: its hash fixes its dependency list and number (no
+// What holds of every change the library itself builds or parses [K1]: its hash fixes its dependencies, actor and number (no
 // two changes with the same SHA-256 hash), and its raw bytes are its encoding. Assumed where a `Change` is made.
-pub open spec fn change_ok(c: Change) -> bool { c.dependencies@ == hdeps(c.hash) && c.seq == hseq(c.hash) && encodes(c.bytes@, c.hash) }
+pub open spec fn change_ok(c: Change) -> bool { c.dependencies@ == hdeps(c.hash) && c.seq == hseq(c.hash) && c.actor.0@ == hactor(c.hash) && encodes(c.bytes@, c.hash) }
 impl Change {
     pub fn hash(&self) -> (r: ChangeHash) ensures r == chash(*self), { self.hash }
     pub fn deps(&self) -> (r: &[ChangeHash]) ensures r@ == self.dependencies@, { self.dependencies.as_slice() }
+    pub fn actor_id(&self) -> (r: &ActorId) ensures *r == self.actor, { &self.actor }
     pub fn seq(&self) -> (r: u64) ensures r == self.seq, { self.seq }
     pub fn raw_bytes(&self) -> (r: &[u8]) ensures r@ == self.bytes@, { self.bytes.as_slice() }
 }

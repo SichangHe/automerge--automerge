@@ -2,6 +2,7 @@
 // (model.rs = proto_fix_live2.rs: Gen / Recv / Timeout steps).
 //
 // Layout: Part A trusted interface (external_body types and functions, each with a spec);
+//         [trusted.py lists every trusted item of all files]
 //         Part B code copied from the original with labelled changes ("CHANGE [Cn]" comments);
 //         Part C abstraction function and conformance statements (as ensures of the copied functions).
 // `verus/check_diff.py` diffs every copied function against the original source; the diff must equal
@@ -13,8 +14,9 @@ use crate::hash::*;
 use vstd::std_specs::cmp::PartialEqSpec;
 use crate::bloom::{BloomFilter, bloom_set, bloom_ok};
 use crate::builder::*;
-use crate::graph::{ChangeGraph, cg_doc, cg_size, g_inv, is_head};
-use crate::staging::{StagedChanges, staged_ok};
+use crate::graph::{ChangeGraph, cap, cg_doc, cg_size, g_inv, is_head, lemma_linear};
+use crate::staging::{StagedChanges, seqs_new, staged_ok};
+use crate::apply::{ActorTable, act_ok, used};
 
 verus! {
 broadcast use {group_hash, group_hlt, lemma_obeys_cmp};
@@ -41,41 +43,47 @@ pub open spec fn chgs_set(v: Seq<Change>) -> ISet<int> { ISet::new(|x: int| exis
 
 // ChunkList and MessageBuilder are copied and proved in builder.rs; `Change` is in hash.rs.
 
-#[verifier::external_body]
-pub struct PatchLog { _p: () }
+// CHANGE [Q7]: the patch log and the errors carry no data here.
+pub struct PatchLog { pub _p: () }
 impl PatchLog {
-    #[verifier::external_body]
-    pub fn inactive() -> (r: PatchLog) { unimplemented!() }
+    pub fn inactive() -> (r: PatchLog) { PatchLog { _p: () } }
 }
-#[verifier::external_body]
 #[derive(Debug)]
-pub struct AutomergeError { _p: () }
+pub enum AutomergeError { DuplicateSeqNumber, Author, PatchLogMismatch, Load }
 
 // ---- the document. CHANGE [C2]: Automerge is reduced to the fields the sync code uses: the change graph (graph.rs), the
-// heads (`deps`) and the changes waiting for their dependencies (`staged`, staging.rs). Operations are not modelled.
-pub struct Automerge { pub change_graph: ChangeGraph, pub deps: HashSet<ChangeHash>, pub staged: StagedChanges }
+// heads (`deps`), the changes waiting for their dependencies (`staged`, staging.rs) and the actor table (`ops.actors`,
+// apply.rs). Operations are not modelled.
+pub struct Automerge { pub change_graph: ChangeGraph, pub deps: HashSet<ChangeHash>, pub staged: StagedChanges, pub actors: ActorTable }
 pub open spec fn a_doc(a: Automerge) -> ISet<int> { cg_doc(a.change_graph) }          // applied changes
 pub open spec fn a_queue(a: Automerge) -> ISet<int> { chgs_set(a.staged.changes@) }   // queued changes
 pub open spec fn a_deps(a: Automerge) -> M::Deps { gdeps() }
 pub open spec fn a_n(a: Automerge) -> int { N() }
-// the concrete fields agree with each other: graph invariant, `deps` holds the heads, the queue is well formed
+// the concrete fields agree with each other: graph invariant, `deps` holds the heads, the queue is well formed, the actor
+// table lists the authors of the stored changes, and no queued change has the actor and number of a stored one
 #[verifier::opaque]
 pub open spec fn a_fields(a: Automerge) -> bool {
     &&& g_inv(a.change_graph) && staged_ok(a.staged)
     &&& forall|h: ChangeHash| #[trigger] a.deps@.contains(h) <==> is_head(a.change_graph.hashes@, h)
+    &&& act_ok(a.actors.table@, a.change_graph) && seqs_new(a.staged.changes@, a.change_graph.hashes@)
+    &&& forall|i: int| 0 <= i < a.actors.table@.len() ==> #[trigger] used(a.change_graph, i)
 }
-// document invariant (assumed on entry, ensured by load_incremental)
+// Document invariant (assumed on entry, ensured by load_incremental).
+// `chained` is a condition on the changes, not on the code: every change depends on its actor's previous change (hash.rs,
+// chain_ok). The real code does not check it. Without it get_hashes can leave out changes the peer lacks, and applying a
+// change whose number is not its actor's next one panics.
 pub open spec fn a_wf(a: Automerge) -> bool {
     M::wf(a_deps(a), a_n(a)) && M::closed(a_deps(a), a_doc(a)) && M::bounded(a_doc(a), a_n(a)) && M::bounded(a_queue(a), a_n(a))
     && a_queue(a).intersect(a_doc(a)) == ISet::<int>::empty()
     && (forall|c: int| #[trigger] a_queue(a).contains(c) ==> !a_deps(a)(c).subset_of(a_doc(a)))
-    && a_fields(a)
+    && a_fields(a) && chained(a_doc(a)) && chained(a_queue(a))
 }
 pub proof fn lemma_a_graph(a: Automerge) requires a_wf(a), ensures g_inv(a.change_graph), { reveal(a_fields); }
-// ASSUMED wherever generate_sync_message runs: in this document, each actor's later changes depend on its earlier ones
-// (hash.rs, actors_linear). The real code does not check it. Without it get_hashes can leave out changes the peer lacks,
-// and those are then never sent.
-pub open spec fn a_linear(a: Automerge) -> bool { actors_linear(a_doc(a)) }
+// In a document of chained changes each actor's later changes depend on all its earlier ones, as get_hashes needs.
+pub proof fn lemma_a_linear(a: Automerge) requires a_wf(a), ensures actors_linear(a_doc(a)), { reveal(a_fields); lemma_linear(a.change_graph); }
+// CONDITION on receiving message `m`: the 32-bit numbers of the change graph suffice (graph.rs, cap). Not checked by the
+// real code.
+pub open spec fn a_fits(a: Automerge, m: Message) -> bool { cap(a_doc(a).union(a_queue(a)).union(chunk_set(m.changes))) }
 // The Bloom filter code is free of overflow only below this many changes (bloom.rs from_hashes).
 pub open spec fn a_small(a: Automerge) -> bool { cg_size(a.change_graph) <= 0x0CCC_CCCC }
 // ASSUMED of every `have` a peer receives: a non-empty Bloom filter has 1..=2^28 bytes. The real parser does not check
@@ -258,7 +266,7 @@ pub struct State {
     pub needs_reset: bool,
 }
 
-// ---- document operations (trusted) -----------------------------------------------------------
+// ---- document operations (the two trusted ones) -----------------------------------------------------------
 impl Automerge {
     // PROVED [T6, T7, T11]: get_heads, has_change, missing_deps_from and filter_changes are in doc.rs.
     // PROVED [T8]: `get_hashes_to_send` is proved in hts.rs (same impl, module with the hash-container axioms).
@@ -270,19 +278,8 @@ impl Automerge {
     { unimplemented!() }
     // TRUSTED [T14]: the saved document encodes exactly the applied changes.
     #[verifier::external_body]
-    pub fn save(&self) -> (r: Vec<u8>) ensures bytes_set(r@) == a_doc(*self), { unimplemented!() }
-    // TRUSTED [T10]: apply the changes encoded in `data`: the new doc is a maximal dependency-closed extension of the
-    // old doc using the queue plus the new changes (= model drain_ok); the new queue is the rest.
-    // On Err nothing is said about the document.
-    #[verifier::external_body]
-    pub fn load_incremental_log_patches(&mut self, data: &Vec<u8>, patch_log: &mut PatchLog) -> (r: Result<usize, AutomergeError>)
-        requires a_wf(*old(self)), M::bounded(bytes_set(data@), a_n(*old(self))),
-        ensures
-            a_deps(*final(self)) == a_deps(*old(self)), a_n(*final(self)) == a_n(*old(self)),
-            r is Ok ==> (M::drain_ok(a_deps(*old(self)), a_doc(*old(self)), a_queue(*old(self)).union(bytes_set(data@)), a_doc(*final(self)))
-                && a_queue(*final(self)) == a_queue(*old(self)).union(bytes_set(data@)).difference(a_doc(*final(self)))
-                && a_wf(*final(self))),
-    { unimplemented!() }
+    pub fn save(&self) -> (r: Vec<u8>) ensures bytes_set(r@) == a_doc(*self), whole(r@), { unimplemented!() }
+    // PROVED [T10] except parsing and the empty document: load_incremental_log_patches is in apply.rs.
 }
 
 // PROVED [T12, T13] (were external_body): advance_heads and union_sorted.
@@ -709,7 +706,7 @@ pub fn has_cap(caps: &Vec<Capability>, which: u8) -> (r: bool)
 impl Message {
     pub(crate) fn reset(our_heads: Vec<ChangeHash>) -> (r: Message)
         ensures r.heads@ == our_heads@, r.need@.len() == 0, r.have@.len() == 1, r.have@[0].last_sync@.len() == 0,
-            bloom_ok(r.have@[0].bloom), bloom_set(r.have@[0].bloom) == ISet::<int>::empty(), chunk_set(r.changes) == ISet::<int>::empty(), chunks_ok(r.changes),
+            bloom_ok(r.have@[0].bloom), bloom_set(r.have@[0].bloom) == ISet::<int>::empty(), chunk_set(r.changes) == ISet::<int>::empty(), chunks_ok(r.changes), whole(flat(r.changes.0@)),
             r.flags is Some && r.flags->Some_0.0 == 4u8,
     {
         Message {
@@ -761,7 +758,7 @@ pub open spec fn st_wf(s: State, a: Automerge) -> bool {
 // Messages the model can describe: heads sorted, at most one have, change hashes below n; flags (if present) do not
 // carry SYNC_RESET or READ_ONLY (these two are not modelled).
 pub open spec fn msg_wf(m: Message, a: Automerge) -> bool {
-    sorted_strict(m.heads@) && m.have@.len() <= 1 && haves_ok(m.have@) && msg_chunks_ok(m) && M::bounded(chunk_set(m.changes), a_n(a))
+    sorted_strict(m.heads@) && m.have@.len() <= 1 && haves_ok(m.have@) && msg_chunks_ok(m) && M::bounded(chunk_set(m.changes), a_n(a)) && chained(chunk_set(m.changes))
     && (match m.flags { Some(f) => f.0 & 1 == 0 && f.0 & 2 == 0, None => true })
 }
 // What a generated message must satisfy so that the peer may call receive_sync_message on it (see msg_wf): the
@@ -867,8 +864,11 @@ proof fn lemma_drain_nothing_at(d: M::Deps, n: int, s: ISet<int>, q: ISet<int>, 
     }
 }
 
+// what a failed receive leaves: the same applied changes, and a queue that may have lost some changes
+pub open spec fn doc_kept(a0: Automerge, a1: Automerge) -> bool { a_wf(a1) && a_doc(a1) == a_doc(a0) && a_queue(a1).subset_of(a_queue(a0)) }
 // the contract of receiving a message: on Ok, the effect is the model's Recv step (with s2 = the new document);
-// on Err, only in_flight was cleared in the modelled state (the document is unspecified).
+// on Err, only in_flight was cleared in the modelled state, and the document is as in `doc_kept` unless the patch log was
+// rejected (nothing is proved about the document then).
 pub open spec fn recv_post(a0: Automerge, s0: State, msg: Message, a1: Automerge, s1: State, r: Result<(), AutomergeError>) -> bool {
     let d = a_deps(a0); let n = a_n(a0);
     let p = abs_peer(a0, s0); let m = abs_msg(msg); let s2 = a_doc(a1);
@@ -881,7 +881,9 @@ pub open spec fn recv_post(a0: Automerge, s0: State, msg: Message, a1: Automerge
             && abs_peer(a1, s1) == M::recv(d, n, p, m, s2)
             && s1.read_only == s0.read_only && (!s0.peer_read_only ==> !s1.peer_read_only)
         }
-        Err(_) => abs_state(s1) == M::Peer { in_flight: false, ..abs_state(s0) },
+        Err(e) => abs_state(s1) == M::Peer { in_flight: false, ..abs_state(s0) }
+            && s1.read_only == s0.read_only && (!s0.peer_read_only ==> !s1.peer_read_only)
+            && (!(e is PatchLogMismatch) ==> st_wf(s1, a1) && doc_kept(a0, a1)),
     }
 }
 
@@ -903,11 +905,11 @@ pub open spec fn gen_post(a: Automerge, s0: State, s1: State, r: Option<Message>
 impl Automerge {
     // CHANGE [C18]: `hashes.iter()` -> `&hashes`.
     fn make_bloom_filter(&self, last_sync: Vec<ChangeHash>) -> (r: Have)
-        requires a_wf(*self), vset(last_sync@).subset_of(a_doc(*self)), a_small(*self), a_linear(*self),
+        requires a_wf(*self), vset(last_sync@).subset_of(a_doc(*self)), a_small(*self),
         ensures r.last_sync@ == last_sync@, bloom_ok(r.bloom),
             a_doc(*self).difference(M::closure(a_deps(*self), a_n(*self), vset(last_sync@))).subset_of(bloom_set(r.bloom)),
     {
-        proof { reveal(a_fields); }
+        proof { reveal(a_fields); lemma_a_linear(*self); }
         let hashes = self.change_graph.get_hashes(&last_sync);
         Have {
             bloom: BloomFilter::from_hashes(&hashes),
@@ -916,7 +918,7 @@ impl Automerge {
     }
 
     pub fn generate_sync_message(&self, sync_state: &mut State) -> (r: Option<Message>)
-        requires a_wf(*self), a_small(*self), a_linear(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
+        requires a_wf(*self), a_small(*self), st_wf(*old(sync_state), *self), gen_frag(*old(sync_state)),
         ensures gen_post(*self, *old(sync_state), *final(sync_state), r),
             // the flag SYNC_RESET is set only when needs_reset and the peer supports it
             (!old(sync_state).needs_reset || !st_sr(*old(sync_state))) ==> out_wf(r),
@@ -1111,7 +1113,7 @@ impl Automerge {
         sync_state: &mut State,
         message: Message,
     ) -> (r: Result<(), AutomergeError>)
-        requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), !old(sync_state).read_only,
+        requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
         ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
     {
         let mut patch_log = PatchLog::inactive();
@@ -1124,7 +1126,7 @@ impl Automerge {
         message: Message,
         patch_log: &mut PatchLog,
     ) -> (r: Result<(), AutomergeError>)
-        requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), !old(sync_state).read_only,
+        requires a_wf(*old(self)), st_wf(*old(sync_state), *old(self)), msg_wf(message, *old(self)), a_fits(*old(self), message), !old(sync_state).read_only,
         ensures recv_post(*old(self), *old(sync_state), message, *final(self), *final(sync_state), r),
     {
         let ghost a0 = *self;
@@ -1197,7 +1199,7 @@ impl Automerge {
                 sync_state.sent_hashes = BTreeSet::new();
             }
         } else {
-            // CHANGE [C9]: itertools chain/unique/sorted -> union_sorted (trusted T13).
+            // CHANGE [C9]: itertools chain/unique/sorted -> union_sorted (proved).
             sync_state.shared_heads = union_sorted(&sync_state.shared_heads, &known_heads);
         }
 

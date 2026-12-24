@@ -12,15 +12,17 @@ broadcast use {group_hash, group_hlt};
 // ---- bytes
 // the changes that `load_changes` parses out of a byte string
 pub uninterp spec fn bytes_set(b: Seq<u8>) -> ISet<int>;
+// the byte string is a sequence of valid chunks and nothing else
+pub uninterp spec fn whole(b: Seq<u8>) -> bool;
 // raw bytes of the changes, one after another
 pub open spec fn raws(cs: Seq<Change>) -> Seq<u8> decreases cs.len() {
     if cs.len() == 0 { Seq::empty() } else { raws(cs.drop_last()) + cs.last().bytes@ }
 }
 // TRUSTED [B1]
 #[verifier::external_body]
-pub proof fn axiom_bytes(cs: Seq<Change>) requires chgs_ok(cs), ensures bytes_set(raws(cs)) == chgs_set(cs), { }
+pub proof fn axiom_bytes(cs: Seq<Change>) requires chgs_ok(cs), ensures bytes_set(raws(cs)) == chgs_set(cs), whole(raws(cs)), { }
 
-pub proof fn lemma_bytes_empty() ensures bytes_set(Seq::<u8>::empty()) == ISet::<int>::empty() {
+pub proof fn lemma_bytes_empty() ensures bytes_set(Seq::<u8>::empty()) == ISet::<int>::empty(), whole(Seq::<u8>::empty()) {
     let e = Seq::<Change>::empty();
     axiom_bytes(e); assert(raws(e) =~= Seq::<u8>::empty()); assert(chgs_set(e) =~= ISet::<int>::empty());
 }
@@ -42,9 +44,9 @@ pub open spec fn chunk_set(c: ChunkList) -> ISet<int> { bytes_set(flat(c.0@)) }
 // A list with chunks carries at least one change. This is not always so: `is_empty` tests for "no chunks", and
 // saving a document without changes gives one chunk with no change in it. See `msg_chunks_ok`.
 pub open spec fn chunks_ok(c: ChunkList) -> bool { c.0@.len() > 0 ==> chunk_set(c) != ISet::<int>::empty() }
-// If a message has chunks but no change in them, then its `heads` are empty. Proved for every message our code builds
+// The chunks are valid, and if a message has chunks but no change in them, then its `heads` are empty. Proved for every message our code builds
 // (out_wf in generate_sync_message); ASSUMED of a received one, as part of msg_wf.
-pub open spec fn msg_chunks_ok(m: Message) -> bool { chunks_ok(m.changes) || m.heads@.len() == 0 }
+pub open spec fn msg_chunks_ok(m: Message) -> bool { whole(flat(m.changes.0@)) && (chunks_ok(m.changes) || m.heads@.len() == 0) }
 
 impl ChunkList {
     // CHANGE [B3]: `From<Vec<Vec<u8>>>::from` as an inherent function.
@@ -54,7 +56,7 @@ impl ChunkList {
         Self(v)
     }
     pub fn empty() -> (r: ChunkList)
-        ensures chunk_set(r) == ISet::<int>::empty(), chunks_ok(r),
+        ensures chunk_set(r) == ISet::<int>::empty(), chunks_ok(r), whole(flat(r.0@)),
     {
         proof { lemma_bytes_empty(); }
         Self(Vec::new())
@@ -103,7 +105,7 @@ pub open spec fn mb_hashes(b: MessageBuilder) -> Seq<ChangeHash> { b.hashes@ }
 pub open spec fn mb_cset(b: MessageBuilder) -> ISet<int> { chunk_set(ChunkList(b.changes)) }   // the encoded changes
 // a new builder: hashes and encoded changes agree, nothing else is set
 pub open spec fn mb_new(b: MessageBuilder, s: ISet<int>) -> bool {
-    vset(b.hashes@) == s && mb_cset(b) == s
+    vset(b.hashes@) == s && mb_cset(b) == s && whole(flat(b.changes@))
     && b.heads@.len() == 0 && b.need@.len() == 0 && b.have@.len() == 0 && b.flags is None
 }
 
@@ -228,7 +230,7 @@ impl MessageBuilder {
 
     // The hashes must be those of the changes in `data`: with empty `data` the hashes are dropped.
     pub fn new_v2(data: Vec<u8>, hashes: Vec<ChangeHash>) -> (r: MessageBuilder)
-        requires bytes_set(data@) == vset(hashes@),
+        requires bytes_set(data@) == vset(hashes@), whole(data@),
         ensures mb_new(r, vset(hashes@)), data@.len() == 0 ==> r.changes@.len() == 0,
     {
         if data.is_empty() {

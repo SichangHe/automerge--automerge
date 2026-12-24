@@ -1,4 +1,4 @@
-// Part F (vlm47_amcode#7): a failing receive_sync_message. Kept in its own file so that conform.rs is unchanged.
+// Part F (vlm47_amcode#7): a failing receive_sync_message. Kept in its own file.
 use vstd::prelude::*;
 use crate::model as M;
 use crate::conform::*;
@@ -13,19 +13,16 @@ verus! {
 // msg_wf is `load_incremental_log_patches`; `filter_changes` always returns Ok (T11).  Before that call the code
 // has already set in_flight = false (M3) and the capability fields; msg_wf excludes SYNC_RESET, so sent_hashes is
 // untouched.  shared_heads, last_sent_heads, their_* are written only after the call, so an Err leaves them.
-// recv_post's Err clause (proved) says exactly this about the sync state.  About the DOCUMENT on Err nothing is
-// proved (T10 is silent), so Part F ASSUMES (reading of apply.rs / automerge.rs, not proved): the applied set is
-// unchanged, deps and n unchanged, a_wf holds, and the queue (staged changes) may only shrink
-// (`staged.remove_actor_branch_from` on the duplicate_seq error).
+// recv_post's Err clause (proved) says exactly this about the sync state, and about the DOCUMENT (proved in apply.rs):
+// the applied changes are the same, a_wf holds, and the queue may only shrink (`remove_actor_branch_from` on the
+// duplicate-number error). Exception: if the patch log is rejected, nothing is proved about the document. So a failing
+// receive here means one with another error; that an inactive patch log is never rejected is by reading only.
 // =====================================================================================
 pub open spec fn recv_err_core(c: Cfg, c2: Cfg, who: int, keep: bool, msg: Message, a1: Automerge, s1: State) -> bool {
     c.net[1 - who].contains(abs_msg(msg)) && msg_wf(msg, c.a[who])
-    // proved clause of recv_post (Err)
-    && abs_state(s1) == M::Peer { in_flight: false, ..abs_state(c.s[who]) }
-    && s1.read_only == c.s[who].read_only && s1.peer_read_only == c.s[who].peer_read_only
-    // ASSUMED about the document on Err
-    && a_wf(a1) && st_wf(s1, a1) && a_deps(a1) == a_deps(c.a[who]) && a_n(a1) == a_n(c.a[who])
-    && a_doc(a1) == a_doc(c.a[who]) && a_queue(a1).subset_of(a_queue(c.a[who]))
+    && a_fits(c.a[who], msg)
+    // what is proved of every error except PatchLogMismatch
+    && recv_post(c.a[who], c.s[who], msg, a1, s1, Result::<(), AutomergeError>::Err(AutomergeError::DuplicateSeqNumber))
     && c2.a == c.a.update(who, a1) && c2.s == c.s.update(who, s1)
     && c2.net == (if keep { c.net } else { c.net.update(1 - who, c.net[1 - who].remove(abs_msg(msg))) })
 }
